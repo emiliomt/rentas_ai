@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { cerrarSesion } from "@/app/login/actions";
 import { NavLink } from "@/components/nav-link";
 import type { Seccion } from "@/lib/secciones";
@@ -24,6 +25,7 @@ export function AppShell({ area, titulo, nombre, nav, conMas, children }: {
         </nav>
         <div className="border-t border-stone-200 p-4 text-sm">
           <p className="truncate font-medium">{nombre}</p>
+          <Link href="/cuenta" className="mt-1 block text-stone-500 underline">Mi cuenta</Link>
           <form action={cerrarSesion}><button className="mt-1 text-stone-500 underline">Cerrar sesión</button></form>
         </div>
       </aside>
@@ -31,7 +33,10 @@ export function AppShell({ area, titulo, nombre, nav, conMas, children }: {
       <div className="flex min-h-dvh flex-col">
         <header className="sticky top-0 z-10 flex items-center justify-between border-b border-stone-200 bg-white px-4 py-3 md:hidden">
           <span className="font-semibold text-anzu-700">{titulo}</span>
-          <form action={cerrarSesion}><button className="text-sm text-stone-500">Salir</button></form>
+          <span className="flex gap-4 text-sm text-stone-500">
+            <Link href="/cuenta">Cuenta</Link>
+            <form action={cerrarSesion}><button>Salir</button></form>
+          </span>
         </header>
 
         <main className="flex-1 px-4 py-5 pb-24 md:px-8 md:pb-8">{children}</main>

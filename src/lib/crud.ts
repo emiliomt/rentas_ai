@@ -1,0 +1,68 @@
+import type { ZodError } from "zod";
+
+export type EstadoForm = {
+  ok?: boolean;
+  mensaje?: string;
+  errores?: Record<string, string>;
+  valores?: Record<string, string>;
+  /** Solo para acciones que muestran un secreto una vez (contraseña temporal). */
+  secreto?: string;
+};
+
+/** FormData → objeto plano (ignora archivos). Si hay claves repetidas, gana la última. */
+export function planoDeForm(fd: FormData): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of fd.entries()) if (typeof v === "string" && !k.startsWith("$ACTION")) out[k] = v;
+  return out;
+}
+
+export function estadoDesdeZod(error: ZodError, fd: FormData): EstadoForm {
+  const errores: Record<string, string> = {};
+  for (const issue of error.issues) {
+    const campo = String(issue.path[0] ?? "_");
+    errores[campo] ??= issue.message;
+  }
+  return { ok: false, mensaje: "Revisa los campos marcados.", errores, valores: planoDeForm(fd) };
+}
+
+type ErrorDb = { code?: string; message?: string };
+
+const UNICOS: Record<string, string> = {
+  unidades_propiedad_id_identificador_key: "Ya existe una unidad con ese identificador en esa propiedad.",
+  contratos_unidad_activo_uniq: "Esa unidad ya tiene un contrato activo. Termínalo o cancélalo primero.",
+  profiles_propietario_uniq: "Ese propietario ya tiene acceso al portal.",
+};
+
+/** Traduce errores de Postgres/PostgREST a mensajes para el operador. */
+export function mensajeDeDb(error: ErrorDb, contexto: "guardar" | "eliminar"): string {
+  const msg = error.message ?? "";
+  if (error.code === "23505") {
+    const restriccion = Object.keys(UNICOS).find((k) => msg.includes(k));
+    return restriccion ? (UNICOS[restriccion] as string) : "Ya existe un registro con esos datos.";
+  }
+  if (error.code === "23503") {
+    return contexto === "eliminar"
+      ? "No se puede eliminar: tiene registros relacionados (por ejemplo unidades, contratos o pagos)."
+      : "Una de las opciones seleccionadas ya no existe. Recarga la página.";
+  }
+  if (error.code === "23514") return "Algún dato no cumple las reglas del sistema. Revisa los campos.";
+  if (error.code === "42501") return "No tienes permiso para esta operación.";
+  console.error("[db]", error.code, msg);
+  return "Ocurrió un error inesperado. Intenta de nuevo.";
+}
+
+export const estadoDb = (error: ErrorDb, fd: FormData, contexto: "guardar" | "eliminar" = "guardar"): EstadoForm => ({
+  ok: false,
+  mensaje: mensajeDeDb(error, contexto),
+  valores: planoDeForm(fd),
+});
+
+/** Fila de la base → valores de formulario (null → "", boolean → "on"/""). */
+export function valoresDeFila(fila: Record<string, unknown>, claves: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of claves) {
+    const v = fila[k];
+    out[k] = v == null ? "" : typeof v === "boolean" ? (v ? "on" : "") : String(v);
+  }
+  return out;
+}

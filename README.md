@@ -3,7 +3,7 @@
 Administración de propiedades en renta (México): cobramos al inquilino, administramos la unidad y liquidamos al
 propietario cada mes. Comisión = % de la renta cobrada (por propietario; por defecto 5 %).
 
-> Estado: **paso 2 de 7** — auth y roles. (El README se completa en el paso 7.)
+> Estado: **paso 3 de 7** — CRUD de admin. (El README se completa en el paso 7.)
 
 ## Base de datos
 
@@ -13,6 +13,7 @@ supabase/
     20260101000001_schema.sql    tablas, enums, triggers (estado de cargos, congelamiento de liquidaciones)
     20260101000002_rls.sql       helpers de rol, políticas RLS, vista portal_contratos, privilegios
     20260101000003_storage.sql   buckets privados + políticas de Storage
+    20260101000004_sync_estado_unidad.sql   la unidad pasa a rentada/vacía según su contrato activo
   seed.sql                       DATOS FICTICIOS (2 propietarios, 3 propiedades, 8 unidades)
   tests/                         pruebas SQL de RLS/triggers + runner sin Docker
 ```
@@ -72,13 +73,28 @@ npm run typecheck
 - `next=` solo acepta rutas internas del área del rol (sin open-redirect).
 - Las llaves `service_role` solo se usan en servidor (`src/lib/supabase/admin.ts`, marcado `server-only`).
 
-### Prueba de humo del login (sin Supabase real)
-`scripts/smoke/` levanta un Supabase falso mínimo (Auth + PostgREST) y maneja la app con Playwright en vista móvil y escritorio.
+### CRUD de admin (paso 3)
+`/admin/{propietarios,propiedades,unidades,inquilinos,contratos}`: lista, alta, edición y borrado. Validación con zod
+(`src/lib/validation/`), mensajes en español, errores por campo y conservación de lo capturado.
+- **Propietarios**: CLABE con dígito verificador, RFC, comisión (por defecto la de `configuracion`). Desde el detalle,
+  «Acceso al portal» crea el usuario de Auth + perfil con una **contraseña temporal que se muestra una sola vez**
+  (requiere `SUPABASE_SERVICE_ROLE_KEY`), la restablece o revoca el acceso. El correo de acceso sigue al del propietario.
+  Cada usuario puede cambiar su contraseña en `/cuenta`.
+- **Unidades**: `rentada` no se captura a mano; la fija el contrato activo (trigger de la migración 4).
+- **Contratos**: PDF opcional (bucket `contratos/{unidad_id}/…`); la unidad no cambia al editar. Garantía de pago (sí/no, %, tope en meses)
+  solo se captura, sin lógica. La lista marca «Vence en N d» a ≤ 60 días.
+- **Archivos**: se valida tamaño (10 MB) y la **firma real** del archivo (no la extensión); ruta con UUID y nombre saneado; enlaces firmados de 5 min.
+- Borrar algo con registros relacionados se bloquea con un mensaje claro (las FK no tienen cascada).
+
+### Pruebas de humo (sin Supabase real)
+`scripts/smoke/` levanta un Supabase falso (Auth + mini PostgREST en memoria + Storage) y maneja la app con Playwright en vista móvil y escritorio:
+`e2e.cjs` (login y roles) y `e2e-crud.cjs` (CRUD completo). Es un simulador: no ejerce RLS ni Postgres real (eso lo cubre `npm run test:db`).
 Requiere Playwright disponible. Tres terminales (o en segundo plano):
 ```bash
 node scripts/smoke/mock-supabase.mjs
 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 NEXT_PUBLIC_SUPABASE_ANON_KEY=dummy npm run build && \
 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 NEXT_PUBLIC_SUPABASE_ANON_KEY=dummy npx next start -p 3111
-node scripts/smoke/e2e.cjs /tmp      # el argumento es la carpeta de capturas
+node scripts/smoke/e2e.cjs /tmp       # el argumento es la carpeta de capturas
+node scripts/smoke/e2e-crud.cjs /tmp  # (reinicia el mock entre corridas; usa también SUPABASE_SERVICE_ROLE_KEY=cualquier-valor)
 ```
 No sustituye probar contra Supabase real.

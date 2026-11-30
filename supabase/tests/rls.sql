@@ -217,3 +217,33 @@ begin
   -- el borrador sí se puede recalcular
   update public.liquidaciones set rentas_cobradas = 36500.00 where estado = 'borrador';
 end $$;
+
+-- ============ El estado de la unidad sigue al contrato activo ============
+do $$
+declare u3 constant uuid := 'c1000000-0000-4000-8000-000000000003';  -- Casa 3: vacía, sin contrato
+        u8 constant uuid := 'c1000000-0000-4000-8000-000000000008';  -- Depto 202: mantenimiento
+        cid uuid;
+begin
+  -- borrador no cambia nada
+  insert into public.contratos (unidad_id, inquilino_id, renta_mensual, dia_pago, fecha_inicio, fecha_fin, estado)
+  values (u3, 'd1000000-0000-4000-8000-000000000006', 5000, 1, current_date, current_date + 365, 'borrador')
+  returning id into cid;
+  assert (select estado from public.unidades where id = u3) = 'vacia', 'borrador no renta la unidad';
+
+  update public.contratos set estado = 'activo' where id = cid;
+  assert (select estado from public.unidades where id = u3) = 'rentada', 'activar contrato → rentada';
+
+  update public.contratos set estado = 'terminado' where id = cid;
+  assert (select estado from public.unidades where id = u3) = 'vacia', 'terminar contrato → vacía';
+
+  update public.contratos set estado = 'activo' where id = cid;
+  delete from public.contratos where id = cid;
+  assert (select estado from public.unidades where id = u3) = 'vacia', 'borrar contrato activo → vacía';
+
+  -- mantenimiento sin contrato activo no se toca; con contrato activo pasa a rentada
+  insert into public.contratos (unidad_id, inquilino_id, renta_mensual, dia_pago, fecha_inicio, fecha_fin, estado)
+  values (u8, 'd1000000-0000-4000-8000-000000000006', 5000, 1, current_date, current_date + 365, 'cancelado')
+  returning id into cid;
+  assert (select estado from public.unidades where id = u8) = 'mantenimiento', 'cancelado no toca mantenimiento';
+  delete from public.contratos where id = cid;
+end $$;

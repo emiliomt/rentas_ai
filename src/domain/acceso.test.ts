@@ -11,6 +11,11 @@ describe("decidirRedireccion", () => {
     expect(decidirRedireccion("/login", null)).toBeNull();
     expect(decidirRedireccion("/api/cron/generar-cargos", null)).toBeNull();
   });
+  it("/cuenta exige sesión pero es accesible para ambos roles", () => {
+    expect(decidirRedireccion("/cuenta", null)).toBe("/login?next=%2Fcuenta");
+    expect(decidirRedireccion("/cuenta", "admin")).toBeNull();
+    expect(decidirRedireccion("/cuenta", "propietario")).toBeNull();
+  });
   it("no trata como pública una ruta que solo empieza igual", () => {
     expect(esRutaPublica("/login-falso")).toBe(false);
     expect(esRutaPublica("/api/cronos")).toBe(false);

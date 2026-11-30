@@ -1,31 +1,210 @@
+// Supabase simulado MÍNIMO para pruebas de humo (NO es Supabase): Auth + PostgREST en memoria + Storage.
+// Imita lo que usa la app: filtros eq/ilike, embeds (to-one / to-many / count), FK y únicos básicos,
+// Prefer: return=representation, Accept: object+json, HEAD count, storage upload/remove/sign y admin de Auth.
 import http from "node:http";
+import { randomUUID } from "node:crypto";
+
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+
+// ---------- Auth ----------
 const USERS = {
-  "admin@demo.anzu.test": { id: "u-admin", pass: "demo-anzu-2026", perfil: { rol: "admin", propietario_id: null, nombre: "Operador" } },
-  "maria.garza@demo.anzu.test": { id: "u-maria", pass: "demo-anzu-2026", perfil: { rol: "propietario", propietario_id: "p1", nombre: "María Garza" } },
-  "huerfano@demo.anzu.test": { id: "u-orfan", pass: "demo-anzu-2026", perfil: null },
+  "admin@demo.anzu.test": { id: "u-admin", pass: "demo-anzu-2026" },
+  "maria.garza@demo.anzu.test": { id: "u-maria", pass: "demo-anzu-2026" },
+  "huerfano@demo.anzu.test": { id: "u-orfan", pass: "demo-anzu-2026" },
 };
-const byId = (id) => Object.entries(USERS).find(([, u]) => u.id === id);
-const userOf = (req) => { const t = (req.headers.authorization || "").replace("Bearer ", ""); try { return byId(JSON.parse(Buffer.from(t.split(".")[1], "base64url")).sub); } catch { return null; } };
+const db = {
+  profiles: [
+    { id: "u-admin", rol: "admin", propietario_id: null, nombre: "Operador" },
+    { id: "u-maria", rol: "propietario", propietario_id: "p1", nombre: "María Garza" },
+  ],
+  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [],
+  configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3 }],
+};
+const storage = new Set();
+
+// ---------- PostgREST ----------
+const singular = (t) => (t.endsWith("es") && t !== "profiles" ? t.slice(0, -2) : t.replace(/s$/, ""));
+const fk = (t) => `${singular(t)}_id`;
+const HIJOS = { propietarios: ["propiedades", "profiles"], propiedades: ["unidades"], unidades: ["contratos", "gastos", "incidencias"], inquilinos: ["contratos"], contratos: ["cargos"], cargos: ["pagos"] };
+
+function partirTop(s) {
+  const out = []; let d = 0, cur = "";
+  for (const ch of s) { if (ch === "(") d++; if (ch === ")") d--; if (ch === "," && d === 0) { out.push(cur); cur = ""; } else cur += ch; }
+  if (cur) out.push(cur);
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+function proyectar(tabla, fila, select) {
+  if (!select || select === "*") return { ...fila };
+  const out = {};
+  for (const item of partirTop(select)) {
+    const m = item.match(/^(\w+)\((.*)\)$/s);
+    if (!m) { out[item] = fila[item]; continue; }
+    const [, rel, inner] = m;
+    if (fila[fk(rel)] !== undefined) { // to-one
+      const padre = (db[rel] ?? []).find((r) => r.id === fila[fk(rel)]);
+      out[rel] = padre ? proyectar(rel, padre, inner) : null;
+    } else { // to-many
+      const hijos = (db[rel] ?? []).filter((r) => r[fk(tabla)] === fila.id);
+      out[rel] = inner.trim() === "count" ? [{ count: hijos.length }] : hijos.map((h) => proyectar(rel, h, inner));
+    }
+  }
+  return out;
+}
+function filtrar(tabla, params) {
+  let rows = db[tabla] ?? [];
+  for (const [k, v] of params) {
+    if (["select", "order", "limit", "offset", "columns"].includes(k)) continue;
+    const m = v.match(/^(eq|ilike|neq)\.(.*)$/s);
+    if (!m) continue;
+    const [, op, val] = m;
+    rows = rows.filter((r) => {
+      const x = r[k];
+      if (op === "eq") return String(x) === val;
+      if (op === "neq") return String(x) !== val;
+      return String(x ?? "").toLowerCase().includes(val.replaceAll("%", "").toLowerCase());
+    });
+  }
+  const orden = params.get("order");
+  if (orden) { const [c, dir] = orden.split("."); rows = [...rows].sort((a, b) => String(a[c] ?? "").localeCompare(String(b[c] ?? ""), "es") * (dir === "desc" ? -1 : 1)); }
+  return rows;
+}
+const err = (code, message) => ({ code, message, details: null, hint: null });
+function validarInsert(tabla, fila) {
+  if (tabla === "unidades" && db.unidades.some((u) => u.propiedad_id === fila.propiedad_id && u.identificador === fila.identificador))
+    return err("23505", 'duplicate key value violates unique constraint "unidades_propiedad_id_identificador_key"');
+  if (tabla === "contratos" && fila.estado === "activo" && db.contratos.some((c) => c.unidad_id === fila.unidad_id && c.estado === "activo" && c.id !== fila.id))
+    return err("23505", 'duplicate key value violates unique constraint "contratos_unidad_activo_uniq"');
+  for (const col of ["propietario_id", "propiedad_id", "unidad_id", "inquilino_id"]) {
+    const padre = { propietario_id: "propietarios", propiedad_id: "propiedades", unidad_id: "unidades", inquilino_id: "inquilinos" }[col];
+    if (fila[col] && !db[padre].some((r) => r.id === fila[col])) return err("23503", `insert or update on table "${tabla}" violates foreign key constraint`);
+  }
+  return null;
+}
+function sincronizarUnidad(unidadId) { // imita la migración 4
+  const u = db.unidades.find((x) => x.id === unidadId); if (!u) return;
+  if (db.contratos.some((c) => c.unidad_id === unidadId && c.estado === "activo")) u.estado = "rentada";
+  else if (u.estado === "rentada") u.estado = "vacia";
+}
+function hayHijos(tabla, fila) {
+  return (HIJOS[tabla] ?? []).some((h) => (db[h] ?? []).some((r) => r[fk(tabla)] === fila.id));
+}
+
+function rest(req, res, url, raw) {
+  const tabla = url.pathname.replace("/rest/v1/", "");
+  const quiereObjeto = (req.headers.accept ?? "").includes("vnd.pgrst.object");
+  const representacion = (req.headers.prefer ?? "").includes("return=representation");
+  const select = url.searchParams.get("select");
+  const responder = (rows, code = 200) => {
+    if (quiereObjeto) return rows.length === 1 ? send(res, code, rows[0]) : send(res, 406, err("PGRST116", "JSON object requested, multiple (or no) rows returned"));
+    return send(res, code, rows);
+  };
+  if (!(tabla in db)) return send(res, 404, err("42P01", `relation "${tabla}" does not exist`));
+
+  if (req.method === "GET" || req.method === "HEAD") {
+    const rows = filtrar(tabla, url.searchParams);
+    if (req.method === "HEAD") { res.writeHead(200, { "content-range": `*/${rows.length}` }); return res.end(); }
+    return responder(rows.map((r) => proyectar(tabla, r, select)));
+  }
+  if (req.method === "POST") {
+    const cuerpo = JSON.parse(raw || "{}"); const filas = Array.isArray(cuerpo) ? cuerpo : [cuerpo];
+    const nuevas = [];
+    for (const f of filas) {
+      const fila = { id: randomUUID(), created_at: new Date().toISOString(), ...f };
+      const e = validarInsert(tabla, fila); if (e) return send(res, 409, e);
+      db[tabla].push(fila); nuevas.push(fila);
+      if (tabla === "contratos") sincronizarUnidad(fila.unidad_id);
+    }
+    return representacion ? responder(nuevas.map((r) => proyectar(tabla, r, select)), 201) : send(res, 201);
+  }
+  if (req.method === "PATCH") {
+    const cambios = JSON.parse(raw || "{}"); const rows = filtrar(tabla, url.searchParams);
+    for (const r of rows) {
+      const nueva = { ...r, ...cambios };
+      const e = validarInsert(tabla, nueva); if (e) return send(res, 409, e);
+      Object.assign(r, cambios);
+      if (tabla === "contratos") sincronizarUnidad(r.unidad_id);
+    }
+    return representacion ? responder(rows.map((r) => proyectar(tabla, r, select))) : send(res, 204);
+  }
+  if (req.method === "DELETE") {
+    const rows = filtrar(tabla, url.searchParams);
+    for (const r of rows) if (hayHijos(tabla, r)) return send(res, 409, err("23503", `update or delete on table "${tabla}" violates foreign key constraint`));
+    db[tabla] = db[tabla].filter((r) => !rows.includes(r));
+    if (tabla === "contratos") rows.forEach((r) => sincronizarUnidad(r.unidad_id));
+    return representacion ? responder(rows) : send(res, 204);
+  }
+  send(res, 405, {});
+}
+
+// ---------- servidor ----------
 const send = (res, code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(body === undefined ? "" : JSON.stringify(body)); };
+const userById = (id) => Object.entries(USERS).find(([, u]) => u.id === id);
+const userOf = (req) => { const t = (req.headers.authorization ?? "").replace("Bearer ", ""); try { return userById(JSON.parse(Buffer.from(t.split(".")[1], "base64url")).sub); } catch { return null; } };
+const jwtDe = (u) => { const now = Math.floor(Date.now() / 1000); return { now, jwt: `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: u.id, role: "authenticated", exp: now + 3600, aud: "authenticated" })}.sig` }; };
+
 http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   let raw = ""; req.on("data", (d) => (raw += d)).on("end", () => {
-    if (url.pathname === "/auth/v1/token") {
+    const p = url.pathname;
+    if (p === "/__estado") return send(res, 200, { db, storage: [...storage], users: Object.keys(USERS) }); // inspección en pruebas
+
+    if (p === "/auth/v1/token") {
       const { email, password } = JSON.parse(raw); const u = USERS[email];
       if (!u || u.pass !== password) return send(res, 400, { error: "invalid_grant", error_description: "Invalid login credentials" });
-      const now = Math.floor(Date.now() / 1000);
-      const jwt = `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: u.id, role: "authenticated", exp: now + 3600, aud: "authenticated" })}.sig`;
+      const { now, jwt } = jwtDe(u);
       return send(res, 200, { access_token: jwt, token_type: "bearer", expires_in: 3600, expires_at: now + 3600, refresh_token: "r-" + u.id,
         user: { id: u.id, aud: "authenticated", email, app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() } });
     }
-    if (url.pathname === "/auth/v1/user") { const e = userOf(req); return e ? send(res, 200, { id: e[1].id, aud: "authenticated", email: e[0], app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() }) : send(res, 401, { msg: "bad jwt" }); }
-    if (url.pathname === "/auth/v1/logout") return send(res, 204);
-    if (url.pathname === "/rest/v1/profiles") {
-      const id = (url.searchParams.get("id") || "").replace("eq.", ""); const e = byId(id);
-      return e && e[1].perfil ? send(res, 200, e[1].perfil) : send(res, 406, { code: "PGRST116", message: "no rows" });
+    if (p === "/auth/v1/user" && req.method === "GET") { const e = userOf(req); return e ? send(res, 200, { id: e[1].id, aud: "authenticated", email: e[0], app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() }) : send(res, 401, { msg: "bad jwt" }); }
+    if (p === "/auth/v1/user" && req.method === "PUT") { // updateUser({password})
+      const e = userOf(req); if (!e) return send(res, 401, { msg: "bad jwt" });
+      const { password } = JSON.parse(raw); if (password) e[1].pass = password;
+      return send(res, 200, { id: e[1].id, aud: "authenticated", email: e[0], app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() });
     }
-    if (url.pathname === "/rest/v1/propiedades") return send(res, 200, [{ id: "pp1", nombre: "[FICTICIO] Colotlán", ciudad: "Colotlán", unidades: [{ id: "u1", identificador: "Casa 1", estado: "rentada" }, { id: "u2", identificador: "Casa 3", estado: "vacia" }] }]);
-    send(res, 404, {});
+    if (p === "/auth/v1/logout") return send(res, 204);
+    // Admin de Auth (service role)
+    if (p === "/auth/v1/admin/users" && req.method === "POST") {
+      const { email, password } = JSON.parse(raw);
+      if (USERS[email]) return send(res, 422, { code: "email_exists", msg: "A user with this email address has already been registered", message: "already registered" });
+      const id = randomUUID(); USERS[email] = { id, pass: password };
+      return send(res, 200, { id, aud: "authenticated", email, app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() });
+    }
+    const adm = p.match(/^\/auth\/v1\/admin\/users\/([^/]+)$/);
+    if (adm && req.method === "GET") {
+      const e = userById(adm[1]); if (!e) return send(res, 404, { msg: "not found" });
+      return send(res, 200, { id: e[1].id, aud: "authenticated", email: e[0], app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() });
+    }
+    if (adm && req.method === "PUT") {
+      const e = userById(adm[1]); if (!e) return send(res, 404, { msg: "not found" });
+      const { password, email } = JSON.parse(raw); if (password) e[1].pass = password;
+      if (email && email !== e[0]) { USERS[email] = e[1]; delete USERS[e[0]]; }
+      return send(res, 200, { id: adm[1], email: email ?? e[0] });
+    }
+    if (adm && req.method === "DELETE") {
+      const e = userById(adm[1]); if (e) delete USERS[e[0]];
+      db.profiles = db.profiles.filter((x) => x.id !== adm[1]); // ON DELETE CASCADE
+      return send(res, 200, {});
+    }
+
+    if (p === "/rest/v1/profiles" && req.method === "GET") { // los usuarios sin fila = huérfano
+      const id = (url.searchParams.get("id") ?? "").replace("eq.", "");
+      const rows = id ? db.profiles.filter((x) => x.id === id) : filtrar("profiles", url.searchParams);
+      const obj = (req.headers.accept ?? "").includes("vnd.pgrst.object");
+      return obj ? (rows.length === 1 ? send(res, 200, rows[0]) : send(res, 406, err("PGRST116", "no rows"))) : send(res, 200, rows);
+    }
+    if (p === "/rest/v1/propiedades" && req.method === "GET" && url.searchParams.get("select")?.replace(/\s/g, "").includes("unidades(id,identificador,estado)") && userOf(req)?.[1].id === "u-maria") {
+      return send(res, 200, [{ id: "pp1", nombre: "[FICTICIO] Colotlán", ciudad: "Colotlán", unidades: [{ id: "u1", identificador: "Casa 1", estado: "rentada" }, { id: "u2", identificador: "Casa 3", estado: "vacia" }] }]);
+    }
+    if (p.startsWith("/rest/v1/")) return rest(req, res, url, raw);
+
+    // Storage
+    const up = p.match(/^\/storage\/v1\/object\/(?!sign)([^/]+)\/(.+)$/);
+    if (up && req.method === "POST") { storage.add(`${up[1]}/${decodeURIComponent(up[2])}`); return send(res, 200, { Key: `${up[1]}/${up[2]}` }); }
+    const rm = p.match(/^\/storage\/v1\/object\/([^/]+)$/);
+    if (rm && req.method === "DELETE") { const { prefixes } = JSON.parse(raw); prefixes.forEach((x) => storage.delete(`${rm[1]}/${x}`)); return send(res, 200, prefixes.map((name) => ({ name }))); }
+    const sg = p.match(/^\/storage\/v1\/object\/sign\/([^/]+)\/(.+)$/);
+    if (sg && req.method === "POST") return send(res, 200, { signedURL: `/object/sign/${sg[1]}/${sg[2]}?token=mock` });
+
+    send(res, 404, { msg: `mock: sin ruta ${req.method} ${p}` });
   });
 }).listen(54321, () => console.log("mock listo"));

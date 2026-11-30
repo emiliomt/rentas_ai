@@ -1,6 +1,6 @@
 -- =============================================================================
 -- Anzu Rentas · SEED DE DEMOSTRACIÓN — TODOS LOS DATOS SON FICTICIOS
--- Nombres con prefijo "[FICTICIO]", correos @demo.anzu.test, RFC genéricos y CLABE inválidas a propósito.
+-- Nombres con prefijo "[FICTICIO]", correos @demo.anzu.test, RFC genérico y CLABE con banco inexistente (000).
 -- SOLO PARA DESARROLLO LOCAL. NO ejecutar en producción (crea usuarios con contraseña conocida).
 -- Fechas relativas a hoy: siempre hay historial de 3 meses, un moroso y un contrato por vencer.
 -- =============================================================================
@@ -33,9 +33,9 @@ select gen_random_uuid(), u.id, u.id::text,
 -- ---------- Propietarios ----------
 insert into public.propietarios (id, nombre, email, telefono, rfc, clabe, comision_pct) values
   ('a1000000-0000-4000-8000-000000000001', '[FICTICIO] María Elena Garza Treviño', 'maria.garza@demo.anzu.test',
-   '8100000001', 'XAXX010101000', '000000000000000001', 5.00),
+   '8100000001', 'XAXX010101000', '000000000000000013', 5.00),
   ('a1000000-0000-4000-8000-000000000002', '[FICTICIO] Jorge Alberto Salinas Cantú', 'jorge.salinas@demo.anzu.test',
-   '8100000002', null, '000000000000000002', 4.50);
+   '8100000002', null, '000000000000000026', 4.50);
 
 insert into public.profiles (id, rol, propietario_id, nombre) values
   ('f0000000-0000-4000-8000-000000000001', 'admin',       null,                                   '[FICTICIO] Operador Anzu'),
