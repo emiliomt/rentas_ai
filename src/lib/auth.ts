@@ -1,0 +1,47 @@
+import "server-only";
+import { cache } from "react";
+import { redirect } from "next/navigation";
+import { createClient } from "@/lib/supabase/server";
+import { RUTA_INICIO, type Rol } from "@/domain/acceso";
+
+export type Sesion = {
+  userId: string;
+  email: string | undefined;
+  rol: Rol;
+  propietarioId: string | null;
+  nombre: string;
+};
+
+/** Sesión + perfil del usuario actual (memoizada por petición). null si no hay sesión o perfil. */
+export const getSesion = cache(async (): Promise<Sesion | null> => {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return null;
+  const { data: perfil } = await supabase
+    .from("profiles")
+    .select("rol, propietario_id, nombre")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (!perfil) return null;
+  return {
+    userId: user.id,
+    email: user.email,
+    rol: perfil.rol as Rol,
+    propietarioId: perfil.propietario_id,
+    nombre: perfil.nombre,
+  };
+});
+
+export async function requireAdmin(): Promise<Sesion> {
+  const s = await getSesion();
+  if (!s) redirect("/login");
+  if (s.rol !== "admin") redirect(RUTA_INICIO[s.rol]);
+  return s;
+}
+
+export async function requirePropietario(): Promise<Sesion & { propietarioId: string }> {
+  const s = await getSesion();
+  if (!s) redirect("/login");
+  if (s.rol !== "propietario" || !s.propietarioId) redirect(RUTA_INICIO.admin);
+  return { ...s, propietarioId: s.propietarioId };
+}

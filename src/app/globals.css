@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+@theme {
+  --color-anzu-50: #f1f7f4;
+  --color-anzu-100: #dcebe3;
+  --color-anzu-600: #1f6b4f;
+  --color-anzu-700: #195640;
+  --color-anzu-900: #0f3527;
+}
+
+html { color-scheme: light; }
+body { @apply bg-stone-50 text-stone-900 antialiased; }
