@@ -1,0 +1,21 @@
+# Config mínima para `supabase start` / `supabase db reset` (CLI v1.x/2.x). Si prefieres la completa: `supabase init`.
+project_id = "anzu-rentas"
+
+[api]
+enabled = true
+
+[db]
+port = 54322
+major_version = 15
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+enable_signup = false          # los usuarios los crea el admin (service role)
+
+[storage]
+enabled = true

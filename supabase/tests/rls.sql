@@ -1,0 +1,219 @@
+-- Pruebas de RLS, triggers y restricciones. Se ejecuta DESPUÉS de migraciones + seed.
+-- Cada bloque falla con ASSERT/excepción; psql corre con ON_ERROR_STOP=1.
+-- Identidades del seed:  admin f…01 · María (P1) f…02 · Jorge (P2) f…03
+
+-- ============ Datos de apoyo para storage (como superusuario) ============
+insert into storage.objects (bucket_id, name) values
+  ('comprobantes', 'c1000000-0000-4000-8000-000000000001/pagos/a.jpg'),   -- unidad de María
+  ('comprobantes', 'c1000000-0000-4000-8000-000000000005/pagos/b.jpg'),   -- unidad de Jorge
+  ('comprobantes', 'no-es-uuid/x.jpg'),
+  ('inquilinos',   'd1000000-0000-4000-8000-000000000001/aval.pdf');
+
+-- ============ Propietario María (P1) ============
+do $$
+begin
+  perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000002","role":"authenticated"}', true);
+  set local role authenticated;
+
+  assert (select count(*) from public.propietarios) = 1,  'María debe ver solo su registro de propietario';
+  assert (select count(*) from public.propiedades)  = 2,  'María: 2 propiedades (Colotlán, Casa Cumbres)';
+  assert (select count(*) from public.unidades)     = 4,  'María: 4 unidades';
+  assert (select count(*) from public.contratos)    = 3,  'María: 3 contratos';
+  assert (select count(*) from public.cargos)       = 9,  'María: 9 cargos (3 contratos × 3 meses)';
+  assert (select count(*) from public.gastos)       = 3,  'María: 3 gastos (incluye el no cobrable)';
+  assert (select count(*) from public.incidencias)  = 1,  'María: 1 incidencia';
+  assert (select count(*) from public.pagos) > 0,         'María ve pagos de sus inquilinos';
+  assert (select count(*) from public.pagos p join public.cargos c on c.id = p.cargo_id
+            join public.contratos k on k.id = c.contrato_id
+           where k.unidad_id in ('c1000000-0000-4000-8000-000000000005')) = 0, 'María no ve pagos de Torre MTY';
+  assert (select count(*) from public.liquidaciones) = 1, 'María ve su liquidación pagada';
+  assert (select count(*) from public.portal_contratos) = 3, 'portal_contratos: solo los suyos';
+  assert (select min(inquilino_nombre) from public.portal_contratos) like '[FICTICIO]%', 'portal expone nombre del inquilino';
+
+  -- Tablas internas: sin acceso
+  assert (select count(*) from public.inquilinos)        = 0, 'María no puede leer inquilinos (datos personales/aval)';
+  assert (select count(*) from public.configuracion)     = 0, 'María no lee configuración';
+  assert (select count(*) from public.recordatorios_log) = 0, 'María no lee recordatorios';
+  assert (select count(*) from public.profiles)          = 1, 'María solo ve su propio perfil';
+
+  -- Solo lectura
+  begin
+    insert into public.gastos (unidad_id, concepto, categoria, monto, fecha)
+    values ('c1000000-0000-4000-8000-000000000001', 'intento', 'otro', 1, current_date);
+    assert false, 'María no debió poder insertar gastos';
+  exception when insufficient_privilege then null; end;
+
+  declare n int;
+  begin
+    update public.propietarios set comision_pct = 0; get diagnostics n = row_count;
+    assert n = 0, 'María no debió poder cambiar su comisión';
+    delete from public.pagos; get diagnostics n = row_count;
+    assert n = 0, 'María no debió poder borrar pagos';
+    update public.profiles set rol = 'admin'; get diagnostics n = row_count;
+    assert n = 0, 'María no debió poder auto-promoverse a admin';
+  end;
+
+  -- Storage
+  assert (select count(*) from storage.objects where bucket_id = 'comprobantes') = 1, 'María ve solo archivos de sus unidades';
+  assert (select count(*) from storage.objects where bucket_id = 'inquilinos')   = 0, 'María no ve el bucket inquilinos';
+
+  reset role;
+end $$;
+
+-- ============ Propietario Jorge (P2) ============
+do $$
+begin
+  perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000003","role":"authenticated"}', true);
+  set local role authenticated;
+
+  assert (select count(*) from public.propiedades) = 1, 'Jorge: 1 propiedad';
+  assert (select count(*) from public.unidades)    = 4, 'Jorge: 4 unidades';
+  assert (select count(*) from public.gastos)      = 4, 'Jorge: 4 gastos';
+  assert (select count(*) from public.liquidaciones) = 0, 'Jorge no ve su liquidación en borrador';
+  assert (select count(*) from public.portal_contratos) = 3, 'Jorge: 3 contratos en portal';
+  assert (select count(*) from storage.objects where bucket_id = 'comprobantes') = 1, 'Jorge ve solo su comprobante';
+
+  reset role;
+end $$;
+
+-- ============ Anónimo ============
+do $$
+begin
+  perform set_config('request.jwt.claims', '', true);
+  set local role anon;
+  begin perform count(*) from public.propietarios; assert false, 'anon no debe leer propietarios';
+  exception when insufficient_privilege then null; end;
+  begin perform count(*) from public.portal_contratos; assert false, 'anon no debe leer portal_contratos';
+  exception when insufficient_privilege then null; end;
+  begin perform public.actualizar_estados_cargos(); assert false, 'anon no debe ejecutar el cron';
+  exception when insufficient_privilege then null; end;
+  reset role;
+end $$;
+
+-- ============ Admin ============
+do $$
+begin
+  perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
+  set local role authenticated;
+
+  assert (select count(*) from public.propietarios)  = 2, 'admin: 2 propietarios';
+  assert (select count(*) from public.propiedades)   = 3, 'admin: 3 propiedades';
+  assert (select count(*) from public.unidades)      = 8, 'admin: 8 unidades';
+  assert (select count(*) from public.inquilinos)    = 6, 'admin: 6 inquilinos';
+  assert (select count(*) from public.contratos)     = 6, 'admin: 6 contratos';
+  assert (select count(*) from public.liquidaciones) = 2, 'admin ve borrador y pagada';
+  assert (select count(*) from storage.objects)      = 4, 'admin ve todos los archivos';
+
+  -- Un cliente (ni siquiera admin) no ejecuta funciones de cron: solo service_role
+  begin perform public.actualizar_estados_cargos(); assert false, 'admin vía API no debe ejecutar el cron';
+  exception when insufficient_privilege then null; end;
+
+  reset role;
+end $$;
+
+-- ============ Liquidación demo: números esperados ============
+do $$
+declare p1 public.liquidaciones; p2 public.liquidaciones;
+begin
+  select * into p1 from public.liquidaciones where propietario_id = 'a1000000-0000-4000-8000-000000000001';
+  select * into p2 from public.liquidaciones where propietario_id = 'a1000000-0000-4000-8000-000000000002';
+  assert p1.rentas_cobradas = 30500.00 and p1.comision = 1525.00 and p1.gastos = 6050.00 and p1.neto = 22925.00,
+    format('P1 liquidación inesperada: %s/%s/%s/%s', p1.rentas_cobradas, p1.comision, p1.gastos, p1.neto);
+  assert p2.rentas_cobradas = 36500.00 and p2.comision = 1642.50 and p2.gastos = 780.00 and p2.neto = 34077.50,
+    format('P2 liquidación inesperada: %s/%s/%s/%s', p2.rentas_cobradas, p2.comision, p2.gastos, p2.neto);
+  assert p1.estado = 'pagada' and p2.estado = 'borrador', 'estados de liquidaciones demo';
+end $$;
+
+-- ============ Estados de cargo ============
+do $$
+declare m1 date := (date_trunc('month', current_date) - interval '1 month')::date;
+        m2 date := (date_trunc('month', current_date) - interval '2 months')::date;
+begin
+  assert not exists (select 1 from public.cargos where periodo = m2 and estado <> 'pagado'), 'hace 2 meses todo pagado';
+  assert (select estado from public.cargos where contrato_id = 'e1000000-0000-4000-8000-000000000005' and periodo = m1) = 'vencido',
+    'Depto 102 (sin pago) vencido';
+  assert (select estado from public.cargos where contrato_id = 'e1000000-0000-4000-8000-000000000006' and periodo = m1) = 'vencido',
+    'Depto 201 (parcial pasado de plazo) vencido';
+  assert (select count(*) from public.cargos where periodo = m1 and estado = 'pagado') = 4, 'mes pasado: 4 pagados';
+end $$;
+
+-- pagar → pagado; borrar el pago → vuelve a vencido; el cron diario es idempotente
+do $$
+declare cid uuid; n int;
+begin
+  select id into cid from public.cargos
+   where contrato_id = 'e1000000-0000-4000-8000-000000000005'
+     and periodo = (date_trunc('month', current_date) - interval '1 month')::date;
+  insert into public.pagos (cargo_id, monto, fecha, metodo) values (cid, 11500, current_date, 'transferencia');
+  assert (select estado from public.cargos where id = cid) = 'pagado', 'pago completo → pagado';
+  delete from public.pagos where cargo_id = cid;
+  assert (select estado from public.cargos where id = cid) = 'vencido', 'sin pagos y fuera de plazo → vencido';
+
+  update public.cargos set estado = 'pendiente' where id = cid;   -- simula estado atrasado
+  select public.actualizar_estados_cargos() into n;
+  assert n >= 1 and (select estado from public.cargos where id = cid) = 'vencido', 'cron lo marca vencido';
+  select public.actualizar_estados_cargos() into n;
+  assert n = 0, 'segunda corrida no cambia nada';
+end $$;
+
+-- función pura
+do $$
+begin
+  assert public.calcular_estado_cargo(1000, 0,    '2026-03-05', 3, '2026-03-08') = 'pendiente', 'día de gracia final: aún pendiente';
+  assert public.calcular_estado_cargo(1000, 0,    '2026-03-05', 3, '2026-03-09') = 'vencido',   'pasada la gracia: vencido';
+  assert public.calcular_estado_cargo(1000, 400,  '2026-03-05', 3, '2026-03-06') = 'parcial',   'parcial en plazo';
+  assert public.calcular_estado_cargo(1000, 1000, '2026-03-05', 3, '2026-04-30') = 'pagado',    'pagado gana a vencido';
+end $$;
+
+-- ============ Restricciones ============
+do $$
+begin
+  -- una unidad, un contrato activo
+  begin
+    insert into public.contratos (unidad_id, inquilino_id, renta_mensual, dia_pago, fecha_inicio, fecha_fin, estado)
+    values ('c1000000-0000-4000-8000-000000000001', 'd1000000-0000-4000-8000-000000000006', 1000, 1, current_date, current_date + 30, 'activo');
+    assert false, 'no debe permitir 2 contratos activos en la misma unidad';
+  exception when unique_violation then null; end;
+
+  -- cargo único por contrato y periodo (generación idempotente)
+  begin
+    insert into public.cargos (contrato_id, periodo, monto, vence)
+    values ('e1000000-0000-4000-8000-000000000001', date_trunc('month', current_date)::date, 8500, current_date);
+    assert false, 'no debe duplicar cargos';
+  exception when unique_violation then null; end;
+
+  -- día de pago 1–28, CLABE de 18 dígitos, comisión 0–100
+  begin update public.contratos set dia_pago = 31 where id = 'e1000000-0000-4000-8000-000000000001';
+        assert false, 'día de pago 31 inválido'; exception when check_violation then null; end;
+  begin update public.propietarios set clabe = '123' where id = 'a1000000-0000-4000-8000-000000000001';
+        assert false, 'CLABE corta inválida'; exception when check_violation then null; end;
+  begin update public.propietarios set comision_pct = 101 where id = 'a1000000-0000-4000-8000-000000000001';
+        assert false, 'comisión > 100 inválida'; exception when check_violation then null; end;
+
+  -- liquidación: neto debe cuadrar; una por propietario/periodo
+  begin
+    insert into public.liquidaciones (propietario_id, periodo, rentas_cobradas, comision_pct, comision, gastos, neto)
+    values ('a1000000-0000-4000-8000-000000000001', '2020-01-01', 1000, 5, 50, 0, 999);
+    assert false, 'neto inconsistente debe fallar';
+  exception when check_violation then null; end;
+  begin
+    insert into public.liquidaciones (propietario_id, periodo, rentas_cobradas, comision_pct, comision, gastos, neto)
+    select propietario_id, periodo, 0, 5, 0, 0, 0 from public.liquidaciones limit 1;
+    assert false, 'liquidación duplicada debe fallar';
+  exception when unique_violation then null; end;
+end $$;
+
+-- ============ Congelamiento tras liquidación pagada ============
+do $$
+begin
+  begin update public.pagos set monto = 1 where liquidacion_id is not null;
+        assert false, 'pago liquidado no se edita'; exception when check_violation then null; end;
+  begin delete from public.pagos where liquidacion_id is not null;
+        assert false, 'pago liquidado no se borra'; exception when check_violation then null; end;
+  begin update public.gastos set monto = 1 where liquidacion_id is not null;
+        assert false, 'gasto liquidado no se edita'; exception when check_violation then null; end;
+  begin update public.liquidaciones set neto = 0 where estado = 'pagada';
+        assert false, 'liquidación pagada no se edita'; exception when check_violation then null; end;
+  -- el borrador sí se puede recalcular
+  update public.liquidaciones set rentas_cobradas = 36500.00 where estado = 'borrador';
+end $$;

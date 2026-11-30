@@ -1,0 +1,200 @@
+-- =============================================================================
+-- Anzu Rentas · SEED DE DEMOSTRACIÓN — TODOS LOS DATOS SON FICTICIOS
+-- Nombres con prefijo "[FICTICIO]", correos @demo.anzu.test, RFC genéricos y CLABE inválidas a propósito.
+-- SOLO PARA DESARROLLO LOCAL. NO ejecutar en producción (crea usuarios con contraseña conocida).
+-- Fechas relativas a hoy: siempre hay historial de 3 meses, un moroso y un contrato por vencer.
+-- =============================================================================
+
+create temp table _m as
+select date_trunc('month', current_date)::date                       as m0,
+       (date_trunc('month', current_date) - interval '1 month')::date as m1,
+       (date_trunc('month', current_date) - interval '2 months')::date as m2;
+
+-- ---------- Usuarios de Auth (contraseña local: demo-anzu-2026) ----------
+insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+                        raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+                        confirmation_token, email_change, email_change_token_new, recovery_token)
+select '00000000-0000-0000-0000-000000000000', u.id, 'authenticated', 'authenticated', u.email,
+       extensions.crypt('demo-anzu-2026', extensions.gen_salt('bf')), now(),
+       '{"provider":"email","providers":["email"]}', '{}', now(), now(), '', '', '', ''
+  from (values
+    ('f0000000-0000-4000-8000-000000000001'::uuid, 'admin@demo.anzu.test'),
+    ('f0000000-0000-4000-8000-000000000002'::uuid, 'maria.garza@demo.anzu.test'),
+    ('f0000000-0000-4000-8000-000000000003'::uuid, 'jorge.salinas@demo.anzu.test')
+  ) as u(id, email);
+
+insert into auth.identities (id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+select gen_random_uuid(), u.id, u.id::text,
+       jsonb_build_object('sub', u.id::text, 'email', u.email, 'email_verified', true),
+       'email', now(), now(), now()
+  from auth.users u
+ where u.email like '%@demo.anzu.test';
+
+-- ---------- Propietarios ----------
+insert into public.propietarios (id, nombre, email, telefono, rfc, clabe, comision_pct) values
+  ('a1000000-0000-4000-8000-000000000001', '[FICTICIO] María Elena Garza Treviño', 'maria.garza@demo.anzu.test',
+   '8100000001', 'XAXX010101000', '000000000000000001', 5.00),
+  ('a1000000-0000-4000-8000-000000000002', '[FICTICIO] Jorge Alberto Salinas Cantú', 'jorge.salinas@demo.anzu.test',
+   '8100000002', null, '000000000000000002', 4.50);
+
+insert into public.profiles (id, rol, propietario_id, nombre) values
+  ('f0000000-0000-4000-8000-000000000001', 'admin',       null,                                   '[FICTICIO] Operador Anzu'),
+  ('f0000000-0000-4000-8000-000000000002', 'propietario', 'a1000000-0000-4000-8000-000000000001', '[FICTICIO] María Elena Garza Treviño'),
+  ('f0000000-0000-4000-8000-000000000003', 'propietario', 'a1000000-0000-4000-8000-000000000002', '[FICTICIO] Jorge Alberto Salinas Cantú');
+
+-- ---------- Propiedades (3) ----------
+insert into public.propiedades (id, nombre, direccion, ciudad, propietario_id) values
+  ('b1000000-0000-4000-8000-000000000001', '[FICTICIO] Colotlán',     '[FICTICIO] Calle Ejemplo 100, Col. Demo', 'Colotlán, Jalisco',        'a1000000-0000-4000-8000-000000000001'),
+  ('b1000000-0000-4000-8000-000000000002', '[FICTICIO] Torre MTY',    '[FICTICIO] Av. Ficticia 2000, Col. Demo', 'Monterrey, Nuevo León',    'a1000000-0000-4000-8000-000000000002'),
+  ('b1000000-0000-4000-8000-000000000003', '[FICTICIO] Casa Cumbres', '[FICTICIO] Cerrada Demo 45, Cumbres',     'Monterrey, Nuevo León',    'a1000000-0000-4000-8000-000000000001');
+
+-- ---------- Unidades (8) ----------
+insert into public.unidades (id, propiedad_id, identificador, estado) values
+  ('c1000000-0000-4000-8000-000000000001', 'b1000000-0000-4000-8000-000000000001', 'Casa 1',       'rentada'),
+  ('c1000000-0000-4000-8000-000000000002', 'b1000000-0000-4000-8000-000000000001', 'Casa 2',       'rentada'),
+  ('c1000000-0000-4000-8000-000000000003', 'b1000000-0000-4000-8000-000000000001', 'Casa 3',       'vacia'),
+  ('c1000000-0000-4000-8000-000000000004', 'b1000000-0000-4000-8000-000000000003', 'Casa única',   'rentada'),
+  ('c1000000-0000-4000-8000-000000000005', 'b1000000-0000-4000-8000-000000000002', 'Depto 101',    'rentada'),
+  ('c1000000-0000-4000-8000-000000000006', 'b1000000-0000-4000-8000-000000000002', 'Depto 102',    'rentada'),
+  ('c1000000-0000-4000-8000-000000000007', 'b1000000-0000-4000-8000-000000000002', 'Depto 201',    'rentada'),
+  ('c1000000-0000-4000-8000-000000000008', 'b1000000-0000-4000-8000-000000000002', 'Depto 202',    'mantenimiento');
+
+-- ---------- Inquilinos ----------
+insert into public.inquilinos (id, nombre, telefono, email, aval_texto) values
+  ('d1000000-0000-4000-8000-000000000001', '[FICTICIO] Ana Lucía Ramos',     '8100001001', 'ana.ramos@demo.anzu.test',     '[FICTICIO] Aval: Pedro Ramos (hermano), inmueble demo'),
+  ('d1000000-0000-4000-8000-000000000002', '[FICTICIO] Carlos Mendoza',      '8100001002', 'carlos.mendoza@demo.anzu.test','[FICTICIO] Póliza jurídica demo #0001'),
+  ('d1000000-0000-4000-8000-000000000003', '[FICTICIO] Familia Treviño Lara','8100001003', null,                           '[FICTICIO] Aval: Luis Lara, inmueble demo'),
+  ('d1000000-0000-4000-8000-000000000004', '[FICTICIO] Daniela Ortega',      '8100001004', 'daniela.ortega@demo.anzu.test','[FICTICIO] Póliza jurídica demo #0002'),
+  ('d1000000-0000-4000-8000-000000000005', '[FICTICIO] Roberto Cavazos',     '8100001005', 'roberto.cavazos@demo.anzu.test','[FICTICIO] Aval: Marta Cavazos, inmueble demo'),
+  ('d1000000-0000-4000-8000-000000000006', '[FICTICIO] Sofía Hinojosa',      '8100001006', 'sofia.hinojosa@demo.anzu.test','[FICTICIO] Póliza jurídica demo #0003');
+
+-- ---------- Contratos activos (6). Inician hace 5 meses; el de Casa 2 vence en ~35 días. ----------
+insert into public.contratos (id, unidad_id, inquilino_id, renta_mensual, deposito, dia_pago,
+                              fecha_inicio, fecha_fin, estado, garantia_pago, garantia_pct, garantia_tope_meses)
+select v.id, v.unidad_id, v.inquilino_id, v.renta, v.renta, v.dia,
+       (date_trunc('month', current_date) - interval '5 months')::date,
+       coalesce(v.fin, (date_trunc('month', current_date) - interval '5 months' + interval '1 year' - interval '1 day')::date),
+       'activo', v.garantia, v.g_pct, v.g_meses
+  from (values
+    ('e1000000-0000-4000-8000-000000000001'::uuid,'c1000000-0000-4000-8000-000000000001'::uuid,'d1000000-0000-4000-8000-000000000001'::uuid,  8500.00::numeric,  5, null::date,                  false, null::numeric, null::int),
+    ('e1000000-0000-4000-8000-000000000002'::uuid,'c1000000-0000-4000-8000-000000000002'::uuid,'d1000000-0000-4000-8000-000000000002'::uuid,  7500.00::numeric, 10, (current_date + 35),         false, null, null),
+    ('e1000000-0000-4000-8000-000000000003'::uuid,'c1000000-0000-4000-8000-000000000004'::uuid,'d1000000-0000-4000-8000-000000000003'::uuid, 14500.00::numeric,  1, null,                      false, null, null),
+    ('e1000000-0000-4000-8000-000000000004'::uuid,'c1000000-0000-4000-8000-000000000005'::uuid,'d1000000-0000-4000-8000-000000000004'::uuid, 12000.00::numeric,  1, null,                      false, null, null),
+    ('e1000000-0000-4000-8000-000000000005'::uuid,'c1000000-0000-4000-8000-000000000006'::uuid,'d1000000-0000-4000-8000-000000000005'::uuid, 11500.00::numeric, 15, null,                      false, null, null),
+    ('e1000000-0000-4000-8000-000000000006'::uuid,'c1000000-0000-4000-8000-000000000007'::uuid,'d1000000-0000-4000-8000-000000000006'::uuid, 13000.00::numeric,  5, null,                      true,  100.00, 3)
+  ) as v(id, unidad_id, inquilino_id, renta, dia, fin, garantia, g_pct, g_meses);
+
+-- ---------- Cargos: 3 meses por contrato (el estado lo calcula el trigger) ----------
+insert into public.cargos (contrato_id, periodo, monto, vence)
+select c.id, p::date, c.renta_mensual, p::date + (c.dia_pago - 1)
+  from public.contratos c
+ cross join generate_series((select m2 from _m)::timestamp, (select m0 from _m)::timestamp, interval '1 month') p
+ where c.estado = 'activo';
+
+-- ---------- Pagos ----------
+-- Hace 2 meses: todos pagaron completo.
+insert into public.pagos (cargo_id, monto, fecha, metodo, registrado_por)
+select ca.id, ca.monto, ca.vence,
+       case when co.dia_pago % 2 = 0 then 'efectivo' else 'transferencia' end::public.metodo_pago,
+       'f0000000-0000-4000-8000-000000000001'
+  from public.cargos ca join public.contratos co on co.id = ca.contrato_id
+ where ca.periodo = (select m2 from _m);
+
+-- Mes pasado: todos completo excepto Depto 102 (moroso, sin pago) y Depto 201 (pago parcial, también vencido).
+insert into public.pagos (cargo_id, monto, fecha, metodo, registrado_por)
+select ca.id, ca.monto, ca.vence, 'transferencia', 'f0000000-0000-4000-8000-000000000001'
+  from public.cargos ca
+ where ca.periodo = (select m1 from _m)
+   and ca.contrato_id not in ('e1000000-0000-4000-8000-000000000005', 'e1000000-0000-4000-8000-000000000006');
+
+insert into public.pagos (cargo_id, monto, fecha, metodo, registrado_por)
+select ca.id, ca.monto * 0.5, ca.vence + 2, 'deposito', 'f0000000-0000-4000-8000-000000000001'
+  from public.cargos ca
+ where ca.periodo = (select m1 from _m)
+   and ca.contrato_id = 'e1000000-0000-4000-8000-000000000006';
+
+-- Este mes: Casa 1, Casa única y Depto 101 pagaron; Casa 2 pagó parcial; el resto pendiente.
+insert into public.pagos (cargo_id, monto, fecha, metodo, registrado_por)
+select ca.id, ca.monto, least(ca.vence, current_date), 'transferencia', 'f0000000-0000-4000-8000-000000000001'
+  from public.cargos ca
+ where ca.periodo = (select m0 from _m)
+   and ca.contrato_id in ('e1000000-0000-4000-8000-000000000001',
+                          'e1000000-0000-4000-8000-000000000003',
+                          'e1000000-0000-4000-8000-000000000004');
+
+insert into public.pagos (cargo_id, monto, fecha, metodo, registrado_por)
+select ca.id, 3000.00, current_date, 'efectivo', 'f0000000-0000-4000-8000-000000000001'
+  from public.cargos ca
+ where ca.periodo = (select m0 from _m)
+   and ca.contrato_id = 'e1000000-0000-4000-8000-000000000002';
+
+-- ---------- Gastos (7) ----------
+insert into public.gastos (unidad_id, concepto, categoria, monto, fecha, proveedor, cobrar_a_propietario, registrado_por) values
+  ('c1000000-0000-4000-8000-000000000001', '[FICTICIO] Reparación de boiler',                'mantenimiento', 1850.00, (select m2 from _m) + 11, '[FICTICIO] Plomería Ejemplo',   true,  'f0000000-0000-4000-8000-000000000001'),
+  ('c1000000-0000-4000-8000-000000000004', '[FICTICIO] Predial',                              'predial',       4200.00, (select m2 from _m) + 19, 'Tesorería (demo)',              true,  'f0000000-0000-4000-8000-000000000001'),
+  ('c1000000-0000-4000-8000-000000000005', '[FICTICIO] Luz de áreas comunes',                 'luz',            780.00, (select m2 from _m) + 14, 'CFE (demo)',                    true,  'f0000000-0000-4000-8000-000000000001'),
+  ('c1000000-0000-4000-8000-000000000005', '[FICTICIO] Pintura de depto',                     'mantenimiento', 3400.00, (select m1 from _m) + 7,  '[FICTICIO] Pinturas Demo',      true,  'f0000000-0000-4000-8000-000000000001'),
+  ('c1000000-0000-4000-8000-000000000006', '[FICTICIO] Recibo de agua',                       'agua',           320.50, (select m1 from _m) + 9,  'SADM (demo)',                   true,  'f0000000-0000-4000-8000-000000000001'),
+  ('c1000000-0000-4000-8000-000000000002', '[FICTICIO] Visita de inspección (cortesía Anzu)', 'otro',           400.00, (select m1 from _m) + 14, null,                            false, 'f0000000-0000-4000-8000-000000000001'),
+  ('c1000000-0000-4000-8000-000000000007', '[FICTICIO] Carta de cobranza',                    'legal',         1500.00, current_date,             '[FICTICIO] Despacho Demo',      true,  'f0000000-0000-4000-8000-000000000001');
+
+-- ---------- Incidencias (3) ----------
+insert into public.incidencias (unidad_id, descripcion, prioridad, estado, fecha, resuelta_en) values
+  ('c1000000-0000-4000-8000-000000000005', '[FICTICIO] Gotera en baño principal',                'alta',  'abierta',    current_date - 3,  null),
+  ('c1000000-0000-4000-8000-000000000008', '[FICTICIO] Fuga en cocina; unidad en reparación',    'media', 'en_proceso', current_date - 10, null),
+  ('c1000000-0000-4000-8000-000000000001', '[FICTICIO] Foco fundido en pasillo',                 'baja',  'resuelta',   current_date - 20, current_date - 18);
+
+-- ---------- Liquidaciones de hace 2 meses ----------
+-- María (P1): pagada y congelada. Jorge (P2): borrador (el propietario no la ve en el portal).
+do $$
+declare
+  r record; v_m2 date; v_fin date; v_cobrado numeric; v_gastos numeric; v_comision numeric;
+  v_id uuid; v_pagada boolean;
+begin
+  select m2 into v_m2 from _m;
+  v_fin := (v_m2 + interval '1 month')::date;
+  for r in select id, comision_pct from public.propietarios order by id loop
+    select coalesce(sum(p.monto), 0) into v_cobrado
+      from public.pagos p
+      join public.cargos ca on ca.id = p.cargo_id
+      join public.contratos co on co.id = ca.contrato_id
+      join public.unidades u on u.id = co.unidad_id
+      join public.propiedades pr on pr.id = u.propiedad_id
+     where pr.propietario_id = r.id and p.fecha >= v_m2 and p.fecha < v_fin;
+
+    select coalesce(sum(g.monto), 0) into v_gastos
+      from public.gastos g
+      join public.unidades u on u.id = g.unidad_id
+      join public.propiedades pr on pr.id = u.propiedad_id
+     where pr.propietario_id = r.id and g.cobrar_a_propietario and g.fecha >= v_m2 and g.fecha < v_fin;
+
+    v_comision := round(v_cobrado * r.comision_pct / 100, 2);
+    v_pagada := (r.id = 'a1000000-0000-4000-8000-000000000001');
+
+    insert into public.liquidaciones (propietario_id, periodo, rentas_cobradas, comision_pct, comision, gastos,
+                                      saldo_anterior, neto, estado, fecha_pago, pagada_por)
+    values (r.id, v_m2, v_cobrado, r.comision_pct, v_comision, v_gastos, 0,
+            v_cobrado - v_comision - v_gastos,
+            case when v_pagada then 'pagada' else 'borrador' end::public.estado_liquidacion,
+            case when v_pagada then v_m2 + 35 end,
+            case when v_pagada then 'f0000000-0000-4000-8000-000000000001'::uuid end)
+    returning id into v_id;
+
+    if v_pagada then
+      update public.pagos set liquidacion_id = v_id
+       where fecha >= v_m2 and fecha < v_fin
+         and cargo_id in (select ca.id from public.cargos ca
+                            join public.contratos co on co.id = ca.contrato_id
+                            join public.unidades u on u.id = co.unidad_id
+                            join public.propiedades pr on pr.id = u.propiedad_id
+                           where pr.propietario_id = r.id);
+      update public.gastos set liquidacion_id = v_id
+       where cobrar_a_propietario and fecha >= v_m2 and fecha < v_fin
+         and unidad_id in (select u.id from public.unidades u
+                             join public.propiedades pr on pr.id = u.propiedad_id
+                            where pr.propietario_id = r.id);
+    end if;
+  end loop;
+end $$;
+
+drop table _m;
