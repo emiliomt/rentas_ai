@@ -229,6 +229,9 @@ function rest(req, res, url, raw) {
     const cuerpo = JSON.parse(raw || "{}"); const filas = Array.isArray(cuerpo) ? cuerpo : [cuerpo];
     const nuevas = [];
     for (const f of filas) {
+      if ((req.headers.prefer ?? "").includes("merge-duplicates") && f.id && db[tabla].some((x) => x.id === f.id)) { // upsert
+        Object.assign(db[tabla].find((x) => x.id === f.id), f); nuevas.push(f); continue;
+      }
       const fila = { id: randomUUID(), created_at: new Date().toISOString(), ...f };
       const e = validarInsert(tabla, fila) ?? reglasEspeciales(tabla, fila, true); if (e) return send(res, 409, e);
       db[tabla].push(fila); nuevas.push(fila);
@@ -286,8 +289,12 @@ http.createServer((req, res) => {
       const { password } = JSON.parse(raw); if (password) e[1].pass = password;
       return send(res, 200, { id: e[1].id, aud: "authenticated", email: e[0], app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() });
     }
+    if (p === "/auth/v1/health") return send(res, 200, { name: "GoTrue", version: "mock" });
     if (p === "/auth/v1/logout") return send(res, 204);
     // Admin de Auth (service role)
+    if (p === "/auth/v1/admin/users" && req.method === "GET") {
+      return send(res, 200, { aud: "authenticated", users: Object.entries(USERS).map(([email, u]) => ({ id: u.id, email, aud: "authenticated", app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() })) });
+    }
     if (p === "/auth/v1/admin/users" && req.method === "POST") {
       const { email, password } = JSON.parse(raw);
       if (USERS[email]) return send(res, 422, { code: "email_exists", msg: "A user with this email address has already been registered", message: "already registered" });

@@ -10,6 +10,7 @@ describe("decidirRedireccion", () => {
   it("sin sesión: login y cron son públicos", () => {
     expect(decidirRedireccion("/login", null)).toBeNull();
     expect(decidirRedireccion("/api/cron/generar-cargos", null)).toBeNull();
+    expect(decidirRedireccion("/api/health", null)).toBeNull();
   });
   it("/cuenta exige sesión pero es accesible para ambos roles", () => {
     expect(decidirRedireccion("/cuenta", null)).toBe("/login?next=%2Fcuenta");

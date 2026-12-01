@@ -3,7 +3,54 @@
 Administración de propiedades en renta (México): cobramos al inquilino, administramos la unidad y liquidamos al
 propietario cada mes. Comisión = % de la renta cobrada (por propietario; por defecto 5 %).
 
-> Estado: **paso 6 de 7** — portal del propietario. (El README se completa en el paso 7.)
+> Estado: **paso 6 de 7** — portal del propietario (+ guía de deploy y diagnóstico). Falta el paso 7: crons. (El README se completa en el paso 7.)
+
+## Deploy en Railway
+
+Orden recomendado (la app compila aunque falte configuración, pero **no abre** hasta completarla):
+
+**1. Supabase (nube)**
+1. Crea un proyecto en [supabase.com](https://supabase.com). En *Project Settings → API* copia la **Project URL**, la **anon key** y la **service_role key**.
+2. En *Authentication → Providers → Email* desactiva el registro público (*Allow new users to sign up*): los usuarios los crea el admin.
+3. Aplica las migraciones desde tu computadora (**no** ejecutes `seed.sql`: crea usuarios con contraseña conocida):
+   ```bash
+   supabase login
+   supabase link --project-ref <ref-de-tu-proyecto>
+   supabase db push
+   ```
+
+**2. Railway — variables** (*Service → Variables*, antes del primer deploy; si las agregas después, vuelve a desplegar)
+
+| Variable | Valor | Obligatoria |
+|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | `https://<ref>.supabase.co` (con `https://`) | **sí** |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | anon key | **sí** |
+| `SUPABASE_SERVICE_ROLE_KEY` | service_role key (**secreta**, solo servidor) | para crear accesos de propietarios y para los crons |
+| `CRON_SECRET` | cadena aleatoria de ≥ 16 caracteres | para los crons |
+
+Railway detecta Next.js solo: compila con `npm run build` y arranca con `npm run start` (usa el `PORT` que Railway asigna).
+
+**3. Crear el primer administrador** (sin esto nadie puede entrar). Con las mismas variables en tu `.env.local`:
+```bash
+npm run crear-admin -- tucorreo@dominio.com "Tu Nombre"
+```
+Imprime una contraseña temporal una sola vez; cámbiala en *Mi cuenta*. Es idempotente y no convierte a un propietario en admin.
+
+**4. Verifica** abriendo `https://<tu-app>.up.railway.app/api/health`:
+
+| Respuesta | Significa |
+|---|---|
+| `200` `{"ok":true,…}` | Todo listo: variables, Supabase y migraciones |
+| `503` + `Falta NEXT_PUBLIC_…` | Variable ausente en Railway → agrégala y redespliega |
+| `503` + `Inválida NEXT_PUBLIC_SUPABASE_URL` | Falta `https://` o está mal escrita |
+| `503` + `No se pudo conectar a Supabase` | URL de otro proyecto o proyecto pausado (los gratuitos se pausan por inactividad) |
+| `503` + `Las migraciones no están aplicadas` | Falta `supabase db push` |
+| `esquema: null` | No hay `SUPABASE_SERVICE_ROLE_KEY`, así que no se pudo verificar |
+
+Mientras falte configuración, **todas** las páginas muestran «Falta configurar la aplicación» (HTTP 503) con la lista de lo que falta; el detalle también queda en los *Deploy Logs* de Railway (`[config] La app no puede arrancar…`).
+`/api/health` solo devuelve booleanos, nunca valores de variables. Una vez estable, puedes ponerlo como *Healthcheck Path* en Railway → *Settings*.
+
+**Si al abrir la app ves «Internal Server Error» (500):** en versiones anteriores a este cambio era la causa más común (variables ausentes). Revisa *Deploy Logs* y `/api/health`.
 
 ## Base de datos
 

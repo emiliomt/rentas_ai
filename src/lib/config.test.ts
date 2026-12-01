@@ -1,0 +1,39 @@
+import { describe, expect, it } from "vitest";
+import { estadoConfig, paginaConfigRota } from "./config";
+
+const bueno = { NEXT_PUBLIC_SUPABASE_URL: "https://abc.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon", SUPABASE_SERVICE_ROLE_KEY: "svc", CRON_SECRET: "x".repeat(32) };
+
+describe("estadoConfig", () => {
+  it("configuración completa", () => {
+    expect(estadoConfig(bueno)).toEqual({ ok: true, faltantes: [], invalidas: [], advertencias: [] });
+  });
+  it("sin variables: lista lo que falta y no está ok", () => {
+    const c = estadoConfig({});
+    expect(c.ok).toBe(false);
+    expect(c.faltantes).toEqual(["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY"]);
+    expect(c.advertencias).toHaveLength(2);
+  });
+  it("URL sin esquema o mal escrita es inválida", () => {
+    for (const url of ["abc.supabase.co", "supabase", "ftp://x.co", "   "]) {
+      const c = estadoConfig({ ...bueno, NEXT_PUBLIC_SUPABASE_URL: url });
+      expect(c.ok, url).toBe(false);
+    }
+    expect(estadoConfig({ ...bueno, NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321" }).ok).toBe(true);
+  });
+  it("sin service role ni CRON_SECRET la app arranca (solo advierte)", () => {
+    const c = estadoConfig({ NEXT_PUBLIC_SUPABASE_URL: bueno.NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY: "a" });
+    expect(c.ok).toBe(true);
+    expect(c.advertencias.join(" ")).toMatch(/SUPABASE_SERVICE_ROLE_KEY/);
+  });
+  it("CRON_SECRET corta es inválida pero no impide arrancar", () => {
+    const c = estadoConfig({ ...bueno, CRON_SECRET: "corta" });
+    expect(c.invalidas.join(" ")).toMatch(/CRON_SECRET/);
+    expect(c.ok).toBe(true);
+  });
+  it("la página de configuración nunca imprime valores y escapa HTML", () => {
+    const html = paginaConfigRota({ ok: false, faltantes: ["NEXT_PUBLIC_SUPABASE_URL"], invalidas: ['X <script>"'], advertencias: [] });
+    expect(html).toContain("falta NEXT_PUBLIC_SUPABASE_URL");
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;");
+  });
+});

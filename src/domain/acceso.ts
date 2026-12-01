@@ -3,7 +3,7 @@ export type Rol = "admin" | "propietario";
 
 export const RUTA_INICIO: Record<Rol, string> = { admin: "/admin", propietario: "/portal" };
 
-const PUBLICAS = ["/login", "/api/cron"]; // /api/cron/* se protege con CRON_SECRET, no con sesión
+const PUBLICAS = ["/login", "/api/cron", "/api/health"]; // /api/cron/* se protege con CRON_SECRET; /api/health no expone datos
 
 const esRuta = (pathname: string, base: string) => pathname === base || pathname.startsWith(base + "/");
 

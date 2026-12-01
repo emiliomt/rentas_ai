@@ -1,12 +1,24 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { decidirRedireccion, type Rol } from "@/domain/acceso";
+import { estadoConfig, paginaConfigRota, registrarConfigRota } from "@/lib/config";
 
 /**
  * Refresca la sesión de Supabase y aplica el acceso por rol.
  * Defensa en profundidad: los layouts vuelven a validar (requireAdmin/requirePropietario) y RLS decide los datos.
  */
 export async function middleware(request: NextRequest) {
+  // Sin configuración mínima, Supabase lanzaría una excepción en cada petición (500 opaco). Mejor decir qué falta.
+  const cfg = estadoConfig();
+  if (!cfg.ok) {
+    registrarConfigRota(cfg);
+    if (request.nextUrl.pathname === "/api/health") return NextResponse.next(); // el endpoint reporta el detalle
+    return new NextResponse(paginaConfigRota(cfg), {
+      status: 503,
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "retry-after": "60" },
+    });
+  }
+
   let response = NextResponse.next({ request });
 
   const supabase = createServerClient(
