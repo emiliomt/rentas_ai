@@ -277,3 +277,87 @@ begin
   update public.incidencias set estado = 'abierta' where id = pid;
   assert (select resuelta_en from public.incidencias where id = pid) is null, 'reabrir la limpia';
 end $$;
+
+-- ============ Liquidaciones: vistas con RLS y marcar_liquidacion_pagada ============
+-- Vistas: cada rol ve solo lo que sus políticas permiten
+do $$
+begin
+  perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000002","role":"authenticated"}', true);
+  set local role authenticated;
+  assert (select count(distinct propietario_id) from public.v_pagos_liquidables) = 1, 'María solo ve movimientos suyos en la vista';
+  assert not exists (select 1 from public.v_pagos_liquidables where propiedad like '%Torre%'), 'María no ve Torre MTY';
+  assert (select count(*) from public.v_gastos_liquidables) = 3, 'María ve sus 3 gastos en la vista';
+  begin perform public.marcar_liquidacion_pagada(gen_random_uuid(), current_date);
+        assert false, 'un propietario no puede cerrar liquidaciones';
+  exception when insufficient_privilege then null; end;
+  reset role;
+  set local role anon;
+  begin perform count(*) from public.v_pagos_liquidables; assert false, 'anon no lee la vista';
+  exception when insufficient_privilege then null; end;
+  reset role;
+end $$;
+
+-- Cierre del borrador de Jorge (P2, hace 2 meses): desactualizado → falla; correcto → estampa y congela
+do $$
+declare lid uuid; m2 date := (date_trunc('month', current_date) - interval '2 months')::date; gid uuid; n int; fecha_pago_ok date;
+begin
+  select id into lid from public.liquidaciones where propietario_id = 'a1000000-0000-4000-8000-000000000002' and periodo = m2;
+  perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
+  set local role authenticated;
+
+  -- un gasto nuevo en el periodo vuelve obsoleto el borrador
+  insert into public.gastos (unidad_id, concepto, categoria, monto, fecha, cobrar_a_propietario)
+  values ('c1000000-0000-4000-8000-000000000005', 'gasto tardío', 'otro', 100, m2 + 7, true) returning id into gid;
+  begin perform public.marcar_liquidacion_pagada(lid, current_date);
+        assert false, 'borrador desactualizado no debe cerrarse';
+  exception when check_violation then
+    assert sqlerrm like '%desactualizada%', 'mensaje de desactualizada: ' || sqlerrm; end;
+  delete from public.gastos where id = gid;
+
+  -- fecha futura
+  begin perform public.marcar_liquidacion_pagada(lid, current_date + 1);
+        assert false, 'fecha futura no válida';
+  exception when check_violation then null; end;
+
+  -- cierre correcto
+  perform public.marcar_liquidacion_pagada(lid, current_date);
+  reset role;
+
+  select count(*) into n from public.pagos where liquidacion_id = lid;
+  assert n = 3, format('3 pagos estampados, hay %s', n);
+  select count(*) into n from public.gastos where liquidacion_id = lid;
+  assert n = 1, format('1 gasto cobrable estampado, hay %s', n);
+  assert (select estado from public.liquidaciones where id = lid) = 'pagada', 'quedó pagada';
+  assert (select fecha_pago from public.liquidaciones where id = lid) = current_date, 'fecha de pago';
+  assert (select pagada_por from public.liquidaciones where id = lid) = 'f0000000-0000-4000-8000-000000000001', 'pagada_por = admin';
+
+  -- ya pagada: no se vuelve a cerrar y quedó congelada
+  perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
+  set local role authenticated;
+  begin perform public.marcar_liquidacion_pagada(lid, current_date);
+        assert false, 'ya pagada'; exception when check_violation then null; end;
+  begin update public.pagos set monto = 1 where liquidacion_id = lid;
+        assert false, 'pago estampado congelado'; exception when check_violation then null; end;
+  reset role;
+end $$;
+
+-- Orden de cierre: no se puede cerrar un periodo si hay uno anterior en borrador
+do $$
+declare m1 date := (date_trunc('month', current_date) - interval '1 month')::date;
+        m2 date := (date_trunc('month', current_date) - interval '2 months')::date;
+        l1 uuid; l0 uuid;
+begin
+  -- dos borradores de María (P1): hace 1 mes y este mes; el de hace 2 meses ya está pagado
+  insert into public.liquidaciones (propietario_id, periodo, rentas_cobradas, comision_pct, comision, gastos, neto)
+  values ('a1000000-0000-4000-8000-000000000001', m1, 0, 5, 0, 0, 0) returning id into l1;
+  insert into public.liquidaciones (propietario_id, periodo, rentas_cobradas, comision_pct, comision, gastos, neto)
+  values ('a1000000-0000-4000-8000-000000000001', date_trunc('month', current_date)::date, 0, 5, 0, 0, 0) returning id into l0;
+  perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
+  set local role authenticated;
+  begin perform public.marcar_liquidacion_pagada(l0, current_date);
+        assert false, 'no se cierra el mes actual con un borrador anterior abierto';
+  exception when check_violation then
+    assert sqlerrm like 'Cierra primero%', 'mensaje de orden: ' || sqlerrm; end;
+  reset role;
+  delete from public.liquidaciones where id in (l0, l1);
+end $$;

@@ -26,7 +26,7 @@ async function login(page, email, pass, next) {
   check("hay pestañas inferiores en móvil", await page.locator("nav[aria-label=Principal]").last().isVisible());
   await page.screenshot({ path: S + "/admin-movil.png" });
   await page.goto(B + "/portal"); check("admin en /portal → /admin", new URL(page.url()).pathname === "/admin");
-  await page.goto(B + "/admin/liquidaciones"); check("sección en construcción", await vis(page.getByText("paso 5")));
+  await page.goto(B + "/admin/liquidaciones"); check("Liquidaciones ya es una pantalla real", await vis(page.getByRole("heading", { name: "Liquidaciones" })));
   await page.goto(B + "/admin/inventada"); check("sección inexistente → 404", await page.getByText("Página no encontrada").isVisible());
   await page.goto(B + "/admin/mas"); check("página Más lista secciones", await vis(page.locator("main").getByText("Contratos")));
   await page.goto(B + "/login"); check("con sesión, /login → /admin", new URL(page.url()).pathname === "/admin");

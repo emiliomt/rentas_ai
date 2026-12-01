@@ -17,7 +17,7 @@ const db = {
     { id: "u-admin", rol: "admin", propietario_id: null, nombre: "Operador" },
     { id: "u-maria", rol: "propietario", propietario_id: "p1", nombre: "María Garza" },
   ],
-  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [],
+  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [],
   configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3 }],
 };
 const storage = new Set();
@@ -55,8 +55,8 @@ function comparar(x, val) {
   const b = typeof a === "number" ? Number(val) : val;
   return a < b ? -1 : a > b ? 1 : 0;
 }
-function filtrar(tabla, params) {
-  let rows = db[tabla] ?? [];
+function filtrar(tabla, params, base) {
+  let rows = base ?? db[tabla] ?? [];
   for (const [k, v] of params) {
     if (["select", "order", "limit", "offset", "columns"].includes(k)) continue;
     const m = v.match(/^(eq|neq|gt|gte|lt|lte|ilike|in|is)\.(.*)$/s);
@@ -80,12 +80,45 @@ function filtrar(tabla, params) {
     const claves = orden.split(",").map((o) => o.split("."));
     rows = [...rows].sort((a, b) => { for (const [c, dir] of claves) { const r = String(a[c] ?? "").localeCompare(String(b[c] ?? ""), "es", { numeric: true }); if (r) return r * (dir === "desc" ? -1 : 1); } return 0; });
   }
+  const lim = Number(params.get("limit")); if (lim > 0) rows = rows.slice(0, lim);
   return rows;
+}
+const dueno = (unidadId) => { const u = db.unidades.find((x) => x.id === unidadId); const pr = u && db.propiedades.find((x) => x.id === u.propiedad_id); return { u, pr }; };
+const VISTAS = {
+  v_pagos_liquidables: () => db.pagos.map((p) => {
+    const ca = db.cargos.find((x) => x.id === p.cargo_id); const co = ca && db.contratos.find((x) => x.id === ca.contrato_id); const { u, pr } = dueno(co?.unidad_id);
+    return { pago_id: p.id, fecha: p.fecha, monto: p.monto, metodo: p.metodo, comprobante_path: p.comprobante_path ?? null, liquidacion_id: p.liquidacion_id ?? null,
+      propietario_id: pr?.propietario_id, propiedad: pr?.nombre, unidad: u?.identificador, unidad_id: u?.id, periodo_cargo: ca?.periodo, contrato_id: co?.id };
+  }),
+  v_gastos_liquidables: () => db.gastos.map((g) => {
+    const { u, pr } = dueno(g.unidad_id);
+    return { gasto_id: g.id, fecha: g.fecha, concepto: g.concepto, categoria: g.categoria, monto: g.monto, proveedor: g.proveedor ?? null, comprobante_path: g.comprobante_path ?? null,
+      cobrar_a_propietario: g.cobrar_a_propietario, liquidacion_id: g.liquidacion_id ?? null, propietario_id: pr?.propietario_id, propiedad: pr?.nombre, unidad: u?.identificador, unidad_id: u?.id };
+  }),
+};
+const sumaMov = (vista, propId, fin, soloCobrable) => VISTAS[vista]().filter((r) => r.propietario_id === propId && r.fecha < fin && !r.liquidacion_id && (!soloCobrable || r.cobrar_a_propietario)).reduce((s, r) => s + Number(r.monto), 0);
+const sumarMes = (iso) => { const [y, m] = iso.split("-").map(Number); return `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, "0")}-01`; };
+function marcarPagada({ p_id, p_fecha }, usuario) { // imita public.marcar_liquidacion_pagada
+  const l = db.liquidaciones.find((x) => x.id === p_id);
+  if (!l) return err("23514", "La liquidación no existe");
+  if (l.estado === "pagada") return err("23514", "La liquidación ya está pagada");
+  if (!p_fecha || p_fecha > hoyMx()) return err("23514", "La fecha de pago de la liquidación no puede ser futura");
+  const previo = db.liquidaciones.filter((x) => x.propietario_id === l.propietario_id && x.estado === "borrador" && x.periodo < l.periodo).sort((a, b) => a.periodo.localeCompare(b.periodo))[0];
+  if (previo) return err("23514", `Cierra primero la liquidación pendiente de ${previo.periodo.slice(0, 7)}`);
+  const fin = sumarMes(l.periodo);
+  if (Math.abs(sumaMov("v_pagos_liquidables", l.propietario_id, fin) - Number(l.rentas_cobradas)) > 1e-9 || Math.abs(sumaMov("v_gastos_liquidables", l.propietario_id, fin, true) - Number(l.gastos)) > 1e-9)
+    return err("23514", "La liquidación está desactualizada (hay movimientos nuevos o modificados): recalcúlala antes de marcarla pagada");
+  VISTAS.v_pagos_liquidables().filter((r) => r.propietario_id === l.propietario_id && r.fecha < fin && !r.liquidacion_id).forEach((r) => (db.pagos.find((x) => x.id === r.pago_id).liquidacion_id = l.id));
+  VISTAS.v_gastos_liquidables().filter((r) => r.propietario_id === l.propietario_id && r.fecha < fin && !r.liquidacion_id && r.cobrar_a_propietario).forEach((r) => (db.gastos.find((x) => x.id === r.gasto_id).liquidacion_id = l.id));
+  Object.assign(l, { estado: "pagada", fecha_pago: p_fecha, pagada_por: usuario });
+  return null;
 }
 const err = (code, message) => ({ code, message, details: null, hint: null });
 function validarInsert(tabla, fila) {
   if (tabla === "unidades" && db.unidades.some((u) => u.propiedad_id === fila.propiedad_id && u.identificador === fila.identificador))
     return err("23505", 'duplicate key value violates unique constraint "unidades_propiedad_id_identificador_key"');
+  if (tabla === "liquidaciones" && db.liquidaciones.some((l) => l.propietario_id === fila.propietario_id && l.periodo === fila.periodo && l.id !== fila.id))
+    return err("23505", 'duplicate key value violates unique constraint "liquidaciones_propietario_id_periodo_key"');
   if (tabla === "contratos" && fila.estado === "activo" && db.contratos.some((c) => c.unidad_id === fila.unidad_id && c.estado === "activo" && c.id !== fila.id))
     return err("23505", 'duplicate key value violates unique constraint "contratos_unidad_activo_uniq"');
   for (const col of ["propietario_id", "propiedad_id", "unidad_id", "inquilino_id", "contrato_id", "cargo_id"]) {
@@ -116,6 +149,12 @@ function reglasEspeciales(tabla, fila, esNueva) { // triggers de las migraciones
     if (esNueva) { fila.estado ??= "abierta"; fila.fecha ??= hoyMx(); fila.fotos ??= []; }
     fila.resuelta_en = ["resuelta", "cerrada"].includes(fila.estado) ? fila.resuelta_en ?? hoyMx() : null;
   }
+  if (tabla === "liquidaciones") {
+    const n = Number(fila.rentas_cobradas) - Number(fila.comision) - Number(fila.gastos) + Number(fila.saldo_anterior ?? 0);
+    if (Math.abs(n - Number(fila.neto)) > 0.005) return err("23514", "new row violates check constraint (neto)");
+    if (!esNueva && fila.estado === "pagada" && fila._previo === "pagada") return err("23514", "Una liquidación pagada no se puede modificar ni eliminar");
+    fila.saldo_anterior ??= 0; fila.estado ??= "borrador";
+  }
   if (tabla === "cargos" && esNueva) fila.estado = calcEstado(Number(fila.monto), 0, fila.vence, db.configuracion[0].dias_gracia, hoyMx());
   return null;
 }
@@ -137,6 +176,14 @@ function rest(req, res, url, raw) {
     if (quiereObjeto) return rows.length === 1 ? send(res, code, rows[0]) : send(res, 406, err("PGRST116", "JSON object requested, multiple (or no) rows returned"));
     return send(res, code, rows);
   };
+  if (tabla.startsWith("rpc/")) {
+    if (tabla !== "rpc/marcar_liquidacion_pagada") return send(res, 404, err("42883", "function does not exist"));
+    const e = marcarPagada(JSON.parse(raw || "{}"), "u-admin"); return e ? send(res, 400, e) : send(res, 200, null);
+  }
+  if (tabla in VISTAS) {
+    if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, err("42809", "cannot modify a view"));
+    return responder(filtrar(tabla, url.searchParams, VISTAS[tabla]()).map((r) => proyectar(tabla, r, select)));
+  }
   if (!(tabla in db)) return send(res, 404, err("42P01", `relation "${tabla}" does not exist`));
 
   if (req.method === "GET" || req.method === "HEAD") {
@@ -158,6 +205,7 @@ function rest(req, res, url, raw) {
   }
   if (req.method === "PATCH") {
     const cambios = JSON.parse(raw || "{}"); const rows = filtrar(tabla, url.searchParams);
+    if (tabla === "liquidaciones" && rows.some((r) => r.estado === "pagada")) return send(res, 409, err("23514", "Una liquidación pagada no se puede modificar ni eliminar"));
     for (const r of rows) {
       const nueva = { ...r, ...cambios };
       const e = validarInsert(tabla, nueva) ?? reglasEspeciales(tabla, nueva, false); if (e) return send(res, 409, e);
@@ -169,6 +217,7 @@ function rest(req, res, url, raw) {
   }
   if (req.method === "DELETE") {
     const rows = filtrar(tabla, url.searchParams);
+    if (tabla === "liquidaciones" && rows.some((r) => r.estado === "pagada")) return send(res, 409, err("23514", "Una liquidación pagada no se puede modificar ni eliminar"));
     for (const r of rows) if (hayHijos(tabla, r)) return send(res, 409, err("23503", `update or delete on table "${tabla}" violates foreign key constraint`));
     db[tabla] = db[tabla].filter((r) => !rows.includes(r));
     if (tabla === "pagos") rows.forEach((r) => recalcCargo(r.cargo_id));

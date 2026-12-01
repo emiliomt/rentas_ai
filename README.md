@@ -3,7 +3,7 @@
 Administración de propiedades en renta (México): cobramos al inquilino, administramos la unidad y liquidamos al
 propietario cada mes. Comisión = % de la renta cobrada (por propietario; por defecto 5 %).
 
-> Estado: **paso 4 de 7** — dashboard, cobranza, gastos e incidencias. (El README se completa en el paso 7.)
+> Estado: **paso 5 de 7** — liquidaciones y estado de cuenta en PDF. (El README se completa en el paso 7.)
 
 ## Base de datos
 
@@ -15,6 +15,7 @@ supabase/
     20260101000003_storage.sql   buckets privados + políticas de Storage
     20260101000004_sync_estado_unidad.sql   la unidad pasa a rentada/vacía según su contrato activo
     20260101000005_cobranza_reglas.sql      un pago no excede el saldo del cargo; incidencias.resuelta_en automática
+    20260101000006_liquidaciones.sql        vistas de movimientos liquidables + marcar_liquidacion_pagada() atómica
   seed.sql                       DATOS FICTICIOS (2 propietarios, 3 propiedades, 8 unidades)
   tests/                         pruebas SQL de RLS/triggers + runner sin Docker
 ```
@@ -100,9 +101,29 @@ npm run typecheck
   (abierta → en proceso → resuelta → cerrada). La fecha de resolución la pone la base. Por defecto la lista muestra las abiertas, urgentes primero.
 - Los cargos del mes se generan con el cron del paso 7; mientras tanto, el seed ya trae 3 meses.
 
+### Liquidación mensual (paso 5)
+`/admin/liquidaciones`: por mes (por defecto el anterior) se **genera** la liquidación de cada propietario, se revisa y se **marca pagada**.
+
+```
+neto = rentas cobradas − comisión − gastos atribuibles + saldo anterior
+```
+- **Base efectivo:** cuenta todo pago y gasto cobrable *sin liquidar* con fecha anterior al fin del periodo. Un movimiento capturado tarde
+  no se pierde: cae en la siguiente liquidación abierta.
+- **Comisión** = % del propietario × cobrado, al centavo (mitad hacia arriba). Se guarda el % usado (snapshot).
+- **Gastos atribuibles:** solo los marcados «se cobra al propietario»; los que absorbe Anzu no aparecen.
+- **Neto negativo** (gastos > cobrado): se permite, se muestra como «Saldo a cargo del propietario», no hay pago que dispersar
+  («Cerrar liquidación») y se **arrastra** como saldo anterior a la siguiente.
+- **Orden:** no se genera ni se cierra un periodo si hay un borrador anterior abierto (evita contar dos veces y arrastrar mal).
+- **Borrador:** se puede recalcular y eliminar; si cambian los movimientos, la pantalla avisa «desactualizada».
+- **Marcar pagada** (`marcar_liquidacion_pagada`, atómico en la base): verifica que los totales sigan vigentes, estampa los pagos y gastos
+  incluidos y congela la liquidación. Después nada de eso se puede editar ni borrar.
+- **PDF** (`/api/liquidaciones/{id}/pdf`, `@react-pdf/renderer`): estado de cuenta con cobros, gastos y resumen; paginado, CLABE solo con
+  terminación; los borradores salen rotulados «BORRADOR». Lo comparten admin y portal: el acceso lo decide RLS (el propietario solo ve las pagadas).
+- Cálculo en `src/domain/liquidacion.ts` (centavos enteros, con pruebas); la identidad del neto la garantiza un CHECK de la base.
+
 ### Pruebas de humo (sin Supabase real)
 `scripts/smoke/` levanta un Supabase falso (Auth + mini PostgREST en memoria + Storage) y maneja la app con Playwright en vista móvil y escritorio:
-`e2e.cjs` (login y roles), `e2e-crud.cjs` (CRUD) y `e2e-ops.cjs` (dashboard, cobranza, gastos, incidencias). Es un simulador: no ejerce RLS ni Postgres real (eso lo cubre `npm run test:db`).
+`e2e.cjs` (login y roles), `e2e-crud.cjs` (CRUD) `e2e-ops.cjs` (dashboard, cobranza, gastos, incidencias) y `e2e-liquidaciones.cjs` (liquidaciones y PDF; lee el PDF con `pdftotext`). Es un simulador: no ejerce RLS ni Postgres real (eso lo cubre `npm run test:db`).
 Requiere Playwright disponible. Tres terminales (o en segundo plano):
 ```bash
 node scripts/smoke/mock-supabase.mjs
@@ -111,5 +132,6 @@ NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 NEXT_PUBLIC_SUPABASE_ANON_KEY=du
 node scripts/smoke/e2e.cjs /tmp       # el argumento es la carpeta de capturas
 node scripts/smoke/e2e-crud.cjs /tmp  # reinicia el mock entre corridas; define también SUPABASE_SERVICE_ROLE_KEY=cualquier-valor
 node scripts/smoke/e2e-ops.cjs /tmp
+node scripts/smoke/e2e-liquidaciones.cjs /tmp
 ```
 No sustituye probar contra Supabase real.
