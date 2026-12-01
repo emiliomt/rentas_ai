@@ -50,22 +50,36 @@ function proyectar(tabla, fila, select) {
   }
   return out;
 }
+function comparar(x, val) {
+  const a = typeof x === "number" ? x : Number.isNaN(Number(x)) || x === null || /\D-|-/.test(String(x)) ? String(x) : Number(x);
+  const b = typeof a === "number" ? Number(val) : val;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 function filtrar(tabla, params) {
   let rows = db[tabla] ?? [];
   for (const [k, v] of params) {
     if (["select", "order", "limit", "offset", "columns"].includes(k)) continue;
-    const m = v.match(/^(eq|ilike|neq)\.(.*)$/s);
+    const m = v.match(/^(eq|neq|gt|gte|lt|lte|ilike|in|is)\.(.*)$/s);
     if (!m) continue;
     const [, op, val] = m;
     rows = rows.filter((r) => {
       const x = r[k];
       if (op === "eq") return String(x) === val;
       if (op === "neq") return String(x) !== val;
+      if (op === "in") return val.replace(/^\(|\)$/g, "").split(",").map((t) => t.replace(/^"|"$/g, "")).includes(String(x));
+      if (op === "is") return val === "null" ? x == null : x != null;
+      if (op === "gt") return x != null && comparar(x, val) > 0;
+      if (op === "gte") return x != null && comparar(x, val) >= 0;
+      if (op === "lt") return x != null && comparar(x, val) < 0;
+      if (op === "lte") return x != null && comparar(x, val) <= 0;
       return String(x ?? "").toLowerCase().includes(val.replaceAll("%", "").toLowerCase());
     });
   }
   const orden = params.get("order");
-  if (orden) { const [c, dir] = orden.split("."); rows = [...rows].sort((a, b) => String(a[c] ?? "").localeCompare(String(b[c] ?? ""), "es") * (dir === "desc" ? -1 : 1)); }
+  if (orden) {
+    const claves = orden.split(",").map((o) => o.split("."));
+    rows = [...rows].sort((a, b) => { for (const [c, dir] of claves) { const r = String(a[c] ?? "").localeCompare(String(b[c] ?? ""), "es", { numeric: true }); if (r) return r * (dir === "desc" ? -1 : 1); } return 0; });
+  }
   return rows;
 }
 const err = (code, message) => ({ code, message, details: null, hint: null });
@@ -74,10 +88,35 @@ function validarInsert(tabla, fila) {
     return err("23505", 'duplicate key value violates unique constraint "unidades_propiedad_id_identificador_key"');
   if (tabla === "contratos" && fila.estado === "activo" && db.contratos.some((c) => c.unidad_id === fila.unidad_id && c.estado === "activo" && c.id !== fila.id))
     return err("23505", 'duplicate key value violates unique constraint "contratos_unidad_activo_uniq"');
-  for (const col of ["propietario_id", "propiedad_id", "unidad_id", "inquilino_id"]) {
-    const padre = { propietario_id: "propietarios", propiedad_id: "propiedades", unidad_id: "unidades", inquilino_id: "inquilinos" }[col];
+  for (const col of ["propietario_id", "propiedad_id", "unidad_id", "inquilino_id", "contrato_id", "cargo_id"]) {
+    const padre = { propietario_id: "propietarios", propiedad_id: "propiedades", unidad_id: "unidades", inquilino_id: "inquilinos", contrato_id: "contratos", cargo_id: "cargos" }[col];
     if (fila[col] && !db[padre].some((r) => r.id === fila[col])) return err("23503", `insert or update on table "${tabla}" violates foreign key constraint`);
   }
+  return null;
+}
+const hoyMx = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Monterrey" }).format(new Date());
+const dias = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+function calcEstado(monto, pagado, vence, gracia, hoy) {
+  if (pagado >= monto) return "pagado";
+  if (dias(vence, hoy) > gracia) return "vencido";
+  return pagado > 0 ? "parcial" : "pendiente";
+}
+const pagadoDe = (cargoId, excluir) => db.pagos.filter((p) => p.cargo_id === cargoId && p.id !== excluir).reduce((s, p) => s + Number(p.monto), 0);
+function recalcCargo(cargoId) {
+  const c = db.cargos.find((x) => x.id === cargoId); if (!c) return;
+  c.estado = calcEstado(Number(c.monto), pagadoDe(cargoId), c.vence, db.configuracion[0].dias_gracia, hoyMx());
+}
+function reglasEspeciales(tabla, fila, esNueva) { // triggers de las migraciones 5 y afines
+  if (tabla === "pagos") {
+    const c = db.cargos.find((x) => x.id === fila.cargo_id);
+    if (c && pagadoDe(fila.cargo_id, fila.id) + Number(fila.monto) > Number(c.monto) + 1e-9)
+      return err("23514", `El pago excede el saldo del cargo (saldo disponible: ${(Number(c.monto) - pagadoDe(fila.cargo_id, fila.id)).toFixed(2)})`);
+  }
+  if (tabla === "incidencias") {
+    if (esNueva) { fila.estado ??= "abierta"; fila.fecha ??= hoyMx(); fila.fotos ??= []; }
+    fila.resuelta_en = ["resuelta", "cerrada"].includes(fila.estado) ? fila.resuelta_en ?? hoyMx() : null;
+  }
+  if (tabla === "cargos" && esNueva) fila.estado = calcEstado(Number(fila.monto), 0, fila.vence, db.configuracion[0].dias_gracia, hoyMx());
   return null;
 }
 function sincronizarUnidad(unidadId) { // imita la migración 4
@@ -110,8 +149,9 @@ function rest(req, res, url, raw) {
     const nuevas = [];
     for (const f of filas) {
       const fila = { id: randomUUID(), created_at: new Date().toISOString(), ...f };
-      const e = validarInsert(tabla, fila); if (e) return send(res, 409, e);
+      const e = validarInsert(tabla, fila) ?? reglasEspeciales(tabla, fila, true); if (e) return send(res, 409, e);
       db[tabla].push(fila); nuevas.push(fila);
+      if (tabla === "pagos") recalcCargo(fila.cargo_id);
       if (tabla === "contratos") sincronizarUnidad(fila.unidad_id);
     }
     return representacion ? responder(nuevas.map((r) => proyectar(tabla, r, select)), 201) : send(res, 201);
@@ -120,8 +160,9 @@ function rest(req, res, url, raw) {
     const cambios = JSON.parse(raw || "{}"); const rows = filtrar(tabla, url.searchParams);
     for (const r of rows) {
       const nueva = { ...r, ...cambios };
-      const e = validarInsert(tabla, nueva); if (e) return send(res, 409, e);
-      Object.assign(r, cambios);
+      const e = validarInsert(tabla, nueva) ?? reglasEspeciales(tabla, nueva, false); if (e) return send(res, 409, e);
+      Object.assign(r, cambios, tabla === "incidencias" ? { resuelta_en: nueva.resuelta_en } : {});
+      if (tabla === "pagos") recalcCargo(r.cargo_id);
       if (tabla === "contratos") sincronizarUnidad(r.unidad_id);
     }
     return representacion ? responder(rows.map((r) => proyectar(tabla, r, select))) : send(res, 204);
@@ -130,6 +171,7 @@ function rest(req, res, url, raw) {
     const rows = filtrar(tabla, url.searchParams);
     for (const r of rows) if (hayHijos(tabla, r)) return send(res, 409, err("23503", `update or delete on table "${tabla}" violates foreign key constraint`));
     db[tabla] = db[tabla].filter((r) => !rows.includes(r));
+    if (tabla === "pagos") rows.forEach((r) => recalcCargo(r.cargo_id));
     if (tabla === "contratos") rows.forEach((r) => sincronizarUnidad(r.unidad_id));
     return representacion ? responder(rows) : send(res, 204);
   }

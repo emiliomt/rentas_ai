@@ -3,7 +3,7 @@
 Administración de propiedades en renta (México): cobramos al inquilino, administramos la unidad y liquidamos al
 propietario cada mes. Comisión = % de la renta cobrada (por propietario; por defecto 5 %).
 
-> Estado: **paso 3 de 7** — CRUD de admin. (El README se completa en el paso 7.)
+> Estado: **paso 4 de 7** — dashboard, cobranza, gastos e incidencias. (El README se completa en el paso 7.)
 
 ## Base de datos
 
@@ -14,6 +14,7 @@ supabase/
     20260101000002_rls.sql       helpers de rol, políticas RLS, vista portal_contratos, privilegios
     20260101000003_storage.sql   buckets privados + políticas de Storage
     20260101000004_sync_estado_unidad.sql   la unidad pasa a rentada/vacía según su contrato activo
+    20260101000005_cobranza_reglas.sql      un pago no excede el saldo del cargo; incidencias.resuelta_en automática
   seed.sql                       DATOS FICTICIOS (2 propietarios, 3 propiedades, 8 unidades)
   tests/                         pruebas SQL de RLS/triggers + runner sin Docker
 ```
@@ -86,15 +87,29 @@ npm run typecheck
 - **Archivos**: se valida tamaño (10 MB) y la **firma real** del archivo (no la extensión); ruta con UUID y nombre saneado; enlaces firmados de 5 min.
 - Borrar algo con registros relacionados se bloquea con un mensaje claro (las FK no tienen cascada).
 
+### Operación diaria (paso 4)
+- **Dashboard** (`/admin`): rentas del mes esperadas vs cobradas (con barra de avance), morosos con días de atraso (agrupados por contrato),
+  contratos que vencen en 60 días (y los ya vencidos que siguen «activos»), unidades vacías e incidencias abiertas.
+  La lógica es pura y está probada en `src/domain/cobranza.ts`; todo en centavos enteros.
+- **Cobranza** (`/admin/cobranza`): cargos por mes (← →) con filtro por estado y totales. En el detalle del cargo se **registra el pago**
+  con comprobante (foto/PDF): no puede exceder el saldo ni ser futuro, y el estado del cargo lo recalcula la base. Se pueden quitar pagos
+  (salvo los ya liquidados).
+- **Gastos** (`/admin/gastos`): alta rápida pensada para el celular (el selector de archivo ofrece cámara o galería), categoría, proveedor y
+  «se cobra al propietario». Los gastos de una liquidación pagada quedan en solo lectura. La unidad no cambia al editar.
+- **Incidencias** (`/admin/incidencias`): alta con hasta 5 fotos por envío (10 en total), prioridad y estado
+  (abierta → en proceso → resuelta → cerrada). La fecha de resolución la pone la base. Por defecto la lista muestra las abiertas, urgentes primero.
+- Los cargos del mes se generan con el cron del paso 7; mientras tanto, el seed ya trae 3 meses.
+
 ### Pruebas de humo (sin Supabase real)
 `scripts/smoke/` levanta un Supabase falso (Auth + mini PostgREST en memoria + Storage) y maneja la app con Playwright en vista móvil y escritorio:
-`e2e.cjs` (login y roles) y `e2e-crud.cjs` (CRUD completo). Es un simulador: no ejerce RLS ni Postgres real (eso lo cubre `npm run test:db`).
+`e2e.cjs` (login y roles), `e2e-crud.cjs` (CRUD) y `e2e-ops.cjs` (dashboard, cobranza, gastos, incidencias). Es un simulador: no ejerce RLS ni Postgres real (eso lo cubre `npm run test:db`).
 Requiere Playwright disponible. Tres terminales (o en segundo plano):
 ```bash
 node scripts/smoke/mock-supabase.mjs
 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 NEXT_PUBLIC_SUPABASE_ANON_KEY=dummy npm run build && \
 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 NEXT_PUBLIC_SUPABASE_ANON_KEY=dummy npx next start -p 3111
 node scripts/smoke/e2e.cjs /tmp       # el argumento es la carpeta de capturas
-node scripts/smoke/e2e-crud.cjs /tmp  # (reinicia el mock entre corridas; usa también SUPABASE_SERVICE_ROLE_KEY=cualquier-valor)
+node scripts/smoke/e2e-crud.cjs /tmp  # reinicia el mock entre corridas; define también SUPABASE_SERVICE_ROLE_KEY=cualquier-valor
+node scripts/smoke/e2e-ops.cjs /tmp
 ```
 No sustituye probar contra Supabase real.

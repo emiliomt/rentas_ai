@@ -45,7 +45,11 @@ export function mensajeDeDb(error: ErrorDb, contexto: "guardar" | "eliminar"): s
       ? "No se puede eliminar: tiene registros relacionados (por ejemplo unidades, contratos o pagos)."
       : "Una de las opciones seleccionadas ya no existe. Recarga la página.";
   }
-  if (error.code === "23514") return "Algún dato no cumple las reglas del sistema. Revisa los campos.";
+  if (error.code === "23514") {
+    // Mensajes de nuestros triggers (liquidación congelada, pago que excede el saldo): en español y sin datos internos.
+    if (/liquidaci[oó]n|excede el saldo/i.test(msg)) return msg;
+    return "Algún dato no cumple las reglas del sistema. Revisa los campos.";
+  }
   if (error.code === "42501") return "No tienes permiso para esta operación.";
   console.error("[db]", error.code, msg);
   return "Ocurrió un error inesperado. Intenta de nuevo.";

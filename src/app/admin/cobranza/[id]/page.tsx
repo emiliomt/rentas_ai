@@ -1,0 +1,101 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { z } from "zod";
+import { BotonEliminar } from "@/components/crud/eliminar";
+import { FormularioCrud } from "@/components/crud/formulario";
+import { Encabezado, Flash, Insignia } from "@/components/crud/ui";
+import { diasAtraso, pagadoCentavos, saldoCentavos, type CargoBase } from "@/domain/cobranza";
+import { urlFirmada } from "@/lib/archivos";
+import { un } from "@/lib/consultas";
+import { capitalizar, formatFecha, formatPeriodo, hoyMx } from "@/lib/dates";
+import { formatMXN } from "@/lib/money";
+import { createClient } from "@/lib/supabase/server";
+import { eliminarPago, registrarPago } from "../actions";
+import { camposPago, ETIQUETA_CARGO, ETIQUETA_METODO, TONO_CARGO } from "../campos";
+
+export const metadata = { title: "Cargo" };
+
+type Pago = { id: string; monto: number; fecha: string; metodo: string; comprobante_path: string | null; liquidacion_id: string | null };
+type Fila = Omit<CargoBase, "pagos"> & {
+  periodo: string; contrato_id: string; pagos: Pago[];
+  contratos: {
+    unidad_id: string;
+    unidades: { identificador: string; propiedades: { nombre: string } | { nombre: string }[] | null } | null;
+    inquilinos: { nombre: string; telefono: string | null } | { nombre: string; telefono: string | null }[] | null;
+  } | null;
+};
+
+export default async function CargoPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ ok?: string }> }) {
+  const [{ id }, { ok }] = await Promise.all([params, searchParams]);
+  if (!z.guid().safeParse(id).success) notFound();
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("cargos")
+    .select("id, periodo, monto, vence, estado, contrato_id, pagos(id, monto, fecha, metodo, comprobante_path, liquidacion_id), contratos(unidad_id, unidades(identificador, propiedades(nombre)), inquilinos(nombre, telefono))")
+    .eq("id", id).maybeSingle();
+  if (!data) notFound();
+  const c = data as unknown as Fila;
+
+  const hoy = hoyMx();
+  const saldo = saldoCentavos(c);
+  const pagos = [...c.pagos].sort((a, b) => b.fecha.localeCompare(a.fecha));
+  const urls = await Promise.all(pagos.map((p) => urlFirmada(supabase, "comprobantes", p.comprobante_path)));
+  const u = c.contratos?.unidades;
+  const inquilino = un(c.contratos?.inquilinos);
+
+  return (
+    <div className="max-w-2xl">
+      <Encabezado titulo={`${un(u?.propiedades)?.nombre ?? "—"} · ${u?.identificador ?? "—"}`} volverHref={`/admin/cobranza?mes=${c.periodo.slice(0, 7)}`} />
+      <Flash clave={ok} mensajes={{ pago: "Pago registrado.", "pago-eliminado": "Pago eliminado." }} />
+
+      <section className="rounded-xl border border-stone-200 bg-white p-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="font-medium">{inquilino?.nombre ?? "—"}</p>
+            {inquilino?.telefono ? <p className="text-sm text-stone-500">{inquilino.telefono}</p> : null}
+          </div>
+          <Insignia tono={TONO_CARGO[c.estado]}>{ETIQUETA_CARGO[c.estado]}</Insignia>
+        </div>
+        <dl className="mt-4 grid grid-cols-2 gap-y-2 text-sm">
+          <dt className="text-stone-500">Periodo</dt><dd className="text-right">{capitalizar(formatPeriodo(c.periodo))}</dd>
+          <dt className="text-stone-500">Vence</dt><dd className="text-right">{formatFecha(c.vence)}{c.estado === "vencido" ? ` · ${diasAtraso(c.vence, hoy)} d de atraso` : ""}</dd>
+          <dt className="text-stone-500">Monto</dt><dd className="text-right">{formatMXN(Number(c.monto))}</dd>
+          <dt className="text-stone-500">Pagado</dt><dd className="text-right">{formatMXN(pagadoCentavos(c) / 100)}</dd>
+          <dt className="font-medium">Saldo</dt><dd className="text-right text-base font-semibold">{formatMXN(saldo / 100)}</dd>
+        </dl>
+        <Link href={`/admin/contratos/${c.contrato_id}`} className="mt-3 inline-block text-sm text-anzu-700 underline">Ver contrato</Link>
+      </section>
+
+      <section className="mt-6">
+        <h2 className="mb-3 font-semibold">Pagos</h2>
+        {pagos.length === 0 ? <p className="text-sm text-stone-500">Sin pagos registrados.</p> : (
+          <ul className="divide-y divide-stone-200 rounded-xl border border-stone-200 bg-white">
+            {pagos.map((p, i) => (
+              <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div>
+                  <p className="font-medium">{formatMXN(p.monto)} <span className="text-sm font-normal text-stone-500">· {ETIQUETA_METODO[p.metodo] ?? p.metodo}</span></p>
+                  <p className="text-sm text-stone-500">
+                    {formatFecha(p.fecha)}
+                    {urls[i] ? <> · <a href={urls[i]!} target="_blank" rel="noopener noreferrer" className="text-anzu-700 underline">comprobante</a></> : " · sin comprobante"}
+                  </p>
+                </div>
+                {p.liquidacion_id ? <Insignia>Liquidado</Insignia> : (
+                  <BotonEliminar accion={eliminarPago.bind(null, c.id, p.id)} etiqueta="Quitar" confirmar="¿Eliminar este pago? El cargo volverá a mostrar el saldo." />
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="mt-6">
+        <h2 className="mb-3 font-semibold">Registrar pago</h2>
+        {saldo <= 0 ? <p className="rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">Este cargo está pagado por completo.</p> : (
+          <FormularioCrud campos={camposPago(hoy)} guardar="Registrar pago" cancelarHref={`/admin/cobranza?mes=${c.periodo.slice(0, 7)}`}
+            valores={{ monto: (saldo / 100).toFixed(2), fecha: hoy, metodo: "transferencia" }}
+            accion={registrarPago.bind(null, c.id)} />
+        )}
+      </section>
+    </div>
+  );
+}

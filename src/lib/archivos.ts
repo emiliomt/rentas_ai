@@ -10,6 +10,11 @@ export function archivoDeForm(fd: FormData, nombre: string): File | null {
   return f instanceof File && f.size > 0 ? f : null;
 }
 
+/** Todos los archivos no vacíos de un input `multiple`. */
+export function archivosDeForm(fd: FormData, nombre: string): File[] {
+  return fd.getAll(nombre).filter((f): f is File => f instanceof File && f.size > 0);
+}
+
 /**
  * Valida (tamaño + firma real del archivo, no solo la extensión) y sube a un bucket privado.
  * Ruta: {carpeta}/{uuid}-{nombre-seguro}.{ext}; la carpeta decide quién puede leerlo (ver migración 3).

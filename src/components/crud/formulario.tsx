@@ -49,7 +49,7 @@ export function FormularioCrud({ campos, valores = {}, accion, guardar = "Guarda
                   ) : c.tipo === "textarea" ? (
                     <textarea {...comun} rows={3} defaultValue={v[c.nombre] ?? ""} className={`${base} ${borde}`} />
                   ) : c.tipo === "file" ? (
-                    <input type="file" {...comun} accept={c.accept} className={`${base} ${borde} file:mr-3 file:rounded-md file:border-0 file:bg-stone-100 file:px-3 file:py-1`} />
+                    <input type="file" {...comun} accept={c.accept} multiple={c.multiple} className={`${base} ${borde} file:mr-3 file:rounded-md file:border-0 file:bg-stone-100 file:px-3 file:py-1`} />
                   ) : (
                     <input type={c.tipo} {...comun} defaultValue={v[c.nombre] ?? ""} step={c.paso} min={c.min} max={c.max}
                       inputMode={c.inputMode} autoComplete={c.autoComplete ?? "off"} className={`${base} ${borde}`} />

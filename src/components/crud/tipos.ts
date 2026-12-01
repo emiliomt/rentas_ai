@@ -15,6 +15,8 @@ export type Campo = {
   /** Se muestra pero no se envía (no editable). */
   soloLectura?: boolean;
   accept?: string;
+  /** Solo para tipo file: permite elegir varios archivos. */
+  multiple?: boolean;
   inputMode?: "text" | "numeric" | "decimal" | "tel" | "email";
   autoComplete?: string;
 };

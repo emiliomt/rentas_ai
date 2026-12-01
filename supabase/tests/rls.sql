@@ -247,3 +247,33 @@ begin
   assert (select estado from public.unidades where id = u8) = 'mantenimiento', 'cancelado no toca mantenimiento';
   delete from public.contratos where id = cid;
 end $$;
+
+-- ============ Pagos no exceden el saldo / resuelta_en de incidencias ============
+do $$
+declare cid uuid; pid uuid; n int;
+begin
+  -- Depto 102, mes pasado: cargo 11,500 sin pagos
+  select id into cid from public.cargos
+   where contrato_id = 'e1000000-0000-4000-8000-000000000005'
+     and periodo = (date_trunc('month', current_date) - interval '1 month')::date;
+  insert into public.pagos (cargo_id, monto, fecha, metodo) values (cid, 5000, current_date, 'efectivo') returning id into pid;
+  begin
+    insert into public.pagos (cargo_id, monto, fecha, metodo) values (cid, 6500.01, current_date, 'efectivo');
+    assert false, 'un pago que excede el saldo debe fallar';
+  exception when check_violation then null; end;
+  insert into public.pagos (cargo_id, monto, fecha, metodo) values (cid, 6500, current_date, 'efectivo');
+  assert (select estado from public.cargos where id = cid) = 'pagado', 'liquidar el saldo → pagado';
+  -- subir el monto de un pago existente por encima del saldo también falla
+  begin update public.pagos set monto = 5000.01 where id = pid; assert false, 'update que excede debe fallar';
+  exception when check_violation then null; end;
+
+  -- incidencias
+  insert into public.incidencias (unidad_id, descripcion) values ('c1000000-0000-4000-8000-000000000003', 'prueba') returning id into pid;
+  assert (select resuelta_en from public.incidencias where id = pid) is null, 'abierta no tiene resuelta_en';
+  update public.incidencias set estado = 'resuelta' where id = pid;
+  assert (select resuelta_en from public.incidencias where id = pid) = public.hoy_mx(), 'resolver fija resuelta_en';
+  update public.incidencias set estado = 'cerrada' where id = pid;
+  assert (select resuelta_en from public.incidencias where id = pid) = public.hoy_mx(), 'cerrar la conserva';
+  update public.incidencias set estado = 'abierta' where id = pid;
+  assert (select resuelta_en from public.incidencias where id = pid) is null, 'reabrir la limpia';
+end $$;
