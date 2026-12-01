@@ -13,7 +13,16 @@ async function login(page, email, pass, next) {
   await Promise.all([page.waitForURL((u) => !u.pathname.startsWith("/login") || u.search.includes("error"), { timeout: 15000 }), page.click('button[type=submit]')]);
 }
 
+const M = "http://127.0.0.1:54321";
+const MARIA = "a1000000-0000-4000-8000-0000000000a1"; // propietario_id del perfil de María en el mock
+const post = (t, body) => fetch(`${M}/rest/v1/${t}`, { method: "POST", headers: { "content-type": "application/json", prefer: "return=representation" }, body: JSON.stringify(body) }).then((r) => r.json()).then((r) => r[0]);
+
 (async () => {
+  // datos de María (el mock emula RLS: sin datos suyos no habría nada que listar)
+  await post("propietarios", { id: MARIA, nombre: "María Garza", email: "maria.garza@demo.anzu.test", comision_pct: 5 });
+  const col = await post("propiedades", { nombre: "[FICTICIO] Colotlán", direccion: "x", ciudad: "Colotlán", propietario_id: MARIA });
+  await post("unidades", { propiedad_id: col.id, identificador: "Casa 1", estado: "rentada" });
+  await post("unidades", { propiedad_id: col.id, identificador: "Casa 3", estado: "vacia" });
   const browser = await chromium.launch();
   const phone = { ...devices["iPhone 13"] };
 

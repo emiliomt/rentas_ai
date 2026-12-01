@@ -4,9 +4,14 @@
 
 -- ============ Datos de apoyo para storage (como superusuario) ============
 insert into storage.objects (bucket_id, name) values
-  ('comprobantes', 'c1000000-0000-4000-8000-000000000001/pagos/a.jpg'),   -- unidad de María
-  ('comprobantes', 'c1000000-0000-4000-8000-000000000005/pagos/b.jpg'),   -- unidad de Jorge
+  ('comprobantes', 'c1000000-0000-4000-8000-000000000001/pagos/a.jpg'),    -- comprobante de pago, unidad de María
+  ('comprobantes', 'c1000000-0000-4000-8000-000000000001/gastos/g.jpg'),   -- comprobante de gasto, unidad de María
+  ('comprobantes', 'c1000000-0000-4000-8000-000000000005/gastos/h.jpg'),   -- comprobante de gasto, unidad de Jorge
+  ('comprobantes', 'c1000000-0000-4000-8000-000000000005/pagos/b.jpg'),    -- comprobante de pago, unidad de Jorge
   ('comprobantes', 'no-es-uuid/x.jpg'),
+  ('contratos',    'c1000000-0000-4000-8000-000000000001/contrato.pdf'),   -- contrato de María
+  ('incidencias',  'c1000000-0000-4000-8000-000000000001/foto.jpg'),       -- foto de María
+  ('incidencias',  'c1000000-0000-4000-8000-000000000005/foto.jpg'),       -- foto de Jorge
   ('inquilinos',   'd1000000-0000-4000-8000-000000000001/aval.pdf');
 
 -- ============ Propietario María (P1) ============
@@ -53,8 +58,11 @@ begin
     assert n = 0, 'María no debió poder auto-promoverse a admin';
   end;
 
-  -- Storage
-  assert (select count(*) from storage.objects where bucket_id = 'comprobantes') = 1, 'María ve solo archivos de sus unidades';
+  -- Storage: solo comprobantes de GASTOS y fotos de incidencias de sus unidades
+  assert (select count(*) from storage.objects where bucket_id = 'comprobantes') = 1, 'María ve solo el comprobante de gasto de su unidad';
+  assert (select name from storage.objects where bucket_id = 'comprobantes') like '%/gastos/g.jpg', 'y no el comprobante de pago del inquilino';
+  assert (select count(*) from storage.objects where bucket_id = 'incidencias')  = 1, 'María ve solo la foto de su unidad';
+  assert (select count(*) from storage.objects where bucket_id = 'contratos')    = 0, 'María no lee el PDF del contrato (datos del inquilino)';
   assert (select count(*) from storage.objects where bucket_id = 'inquilinos')   = 0, 'María no ve el bucket inquilinos';
 
   reset role;
@@ -71,7 +79,8 @@ begin
   assert (select count(*) from public.gastos)      = 4, 'Jorge: 4 gastos';
   assert (select count(*) from public.liquidaciones) = 0, 'Jorge no ve su liquidación en borrador';
   assert (select count(*) from public.portal_contratos) = 3, 'Jorge: 3 contratos en portal';
-  assert (select count(*) from storage.objects where bucket_id = 'comprobantes') = 1, 'Jorge ve solo su comprobante';
+  assert (select count(*) from storage.objects where bucket_id = 'comprobantes') = 1, 'Jorge ve solo el comprobante de gasto de su unidad';
+  assert (select count(*) from storage.objects where bucket_id in ('contratos', 'inquilinos')) = 0, 'Jorge no lee contratos ni avales';
 
   reset role;
 end $$;
@@ -102,7 +111,7 @@ begin
   assert (select count(*) from public.inquilinos)    = 6, 'admin: 6 inquilinos';
   assert (select count(*) from public.contratos)     = 6, 'admin: 6 contratos';
   assert (select count(*) from public.liquidaciones) = 2, 'admin ve borrador y pagada';
-  assert (select count(*) from storage.objects)      = 4, 'admin ve todos los archivos';
+  assert (select count(*) from storage.objects)      = 9, 'admin ve todos los archivos';
 
   -- Un cliente (ni siquiera admin) no ejecuta funciones de cron: solo service_role
   begin perform public.actualizar_estados_cargos(); assert false, 'admin vía API no debe ejecutar el cron';

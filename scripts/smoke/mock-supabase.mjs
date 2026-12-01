@@ -4,6 +4,7 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 
+export const MARIA = "a1000000-0000-4000-8000-0000000000a1";
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 
 // ---------- Auth ----------
@@ -15,7 +16,7 @@ const USERS = {
 const db = {
   profiles: [
     { id: "u-admin", rol: "admin", propietario_id: null, nombre: "Operador" },
-    { id: "u-maria", rol: "propietario", propietario_id: "p1", nombre: "María Garza" },
+    { id: "u-maria", rol: "propietario", propietario_id: MARIA, nombre: "María Garza" },
   ],
   propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [],
   configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3 }],
@@ -95,6 +96,35 @@ const VISTAS = {
     return { gasto_id: g.id, fecha: g.fecha, concepto: g.concepto, categoria: g.categoria, monto: g.monto, proveedor: g.proveedor ?? null, comprobante_path: g.comprobante_path ?? null,
       cobrar_a_propietario: g.cobrar_a_propietario, liquidacion_id: g.liquidacion_id ?? null, propietario_id: pr?.propietario_id, propiedad: pr?.nombre, unidad: u?.identificador, unidad_id: u?.id };
   }),
+};
+VISTAS.portal_contratos = () => db.contratos.map((c) => ({
+  id: c.id, unidad_id: c.unidad_id, estado: c.estado, renta_mensual: c.renta_mensual, deposito: c.deposito, dia_pago: c.dia_pago,
+  fecha_inicio: c.fecha_inicio, fecha_fin: c.fecha_fin, archivo_pdf: c.archivo_pdf ?? null, inquilino_nombre: db.inquilinos.find((i) => i.id === c.inquilino_id)?.nombre,
+}));
+// --- RLS emulada: un propietario solo ve lo suyo (lo real lo prueban las pruebas SQL; aquí valida que la app no dependa de ver de más)
+const propietarioDe = (req) => { const e = userOf(req); if (!e) return null; const pf = db.profiles.find((x) => x.id === e[1].id); return pf?.rol === "propietario" ? pf.propietario_id : null; };
+function unidadesDe(propId) { const ps = db.propiedades.filter((p) => p.propietario_id === propId).map((p) => p.id); return db.unidades.filter((u) => ps.includes(u.propiedad_id)).map((u) => u.id); }
+function rlsProp(tabla, propId) {
+  const us = unidadesDe(propId);
+  const cs = db.contratos.filter((c) => us.includes(c.unidad_id)).map((c) => c.id);
+  const ks = db.cargos.filter((c) => cs.includes(c.contrato_id)).map((c) => c.id);
+  switch (tabla) {
+    case "propietarios": return db.propietarios.filter((p) => p.id === propId);
+    case "propiedades": return db.propiedades.filter((p) => p.propietario_id === propId);
+    case "unidades": return db.unidades.filter((u) => us.includes(u.id));
+    case "contratos": return db.contratos.filter((c) => cs.includes(c.id));
+    case "cargos": return db.cargos.filter((c) => ks.includes(c.id));
+    case "pagos": return db.pagos.filter((p) => ks.includes(p.cargo_id));
+    case "gastos": case "incidencias": return db[tabla].filter((x) => us.includes(x.unidad_id));
+    case "liquidaciones": return db.liquidaciones.filter((l) => l.propietario_id === propId && l.estado === "pagada");
+    case "profiles": return db.profiles.filter((x) => x.propietario_id === propId);
+    default: return []; // inquilinos, configuracion…: sin política de propietario
+  }
+}
+const vistaVisible = (vista, r, propId) => (vista === "portal_contratos" ? unidadesDe(propId).includes(r.unidad_id) : r.propietario_id === propId);
+const puedeLeerArchivo = (propId, bucket, ruta) => { // política de Storage de la migración 7
+  const [unidad, tipo] = ruta.split("/");
+  return unidadesDe(propId).includes(unidad) && (bucket === "incidencias" || (bucket === "comprobantes" && tipo === "gastos"));
 };
 const sumaMov = (vista, propId, fin, soloCobrable) => VISTAS[vista]().filter((r) => r.propietario_id === propId && r.fecha < fin && !r.liquidacion_id && (!soloCobrable || r.cobrar_a_propietario)).reduce((s, r) => s + Number(r.monto), 0);
 const sumarMes = (iso) => { const [y, m] = iso.split("-").map(Number); return `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, "0")}-01`; };
@@ -180,14 +210,18 @@ function rest(req, res, url, raw) {
     if (tabla !== "rpc/marcar_liquidacion_pagada") return send(res, 404, err("42883", "function does not exist"));
     const e = marcarPagada(JSON.parse(raw || "{}"), "u-admin"); return e ? send(res, 400, e) : send(res, 200, null);
   }
+  const propId = propietarioDe(req);
   if (tabla in VISTAS) {
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, err("42809", "cannot modify a view"));
-    return responder(filtrar(tabla, url.searchParams, VISTAS[tabla]()).map((r) => proyectar(tabla, r, select)));
+    let base = VISTAS[tabla]();
+    if (propId) base = base.filter((r) => vistaVisible(tabla, r, propId));
+    return responder(filtrar(tabla, url.searchParams, base).map((r) => proyectar(tabla, r, select)));
   }
+  if (propId && tabla in db && !["GET", "HEAD"].includes(req.method)) return send(res, 403, err("42501", `permission denied for table ${tabla}`));
   if (!(tabla in db)) return send(res, 404, err("42P01", `relation "${tabla}" does not exist`));
 
   if (req.method === "GET" || req.method === "HEAD") {
-    const rows = filtrar(tabla, url.searchParams);
+    const rows = filtrar(tabla, url.searchParams, propId ? rlsProp(tabla, propId) : undefined);
     if (req.method === "HEAD") { res.writeHead(200, { "content-range": `*/${rows.length}` }); return res.end(); }
     return responder(rows.map((r) => proyectar(tabla, r, select)));
   }
@@ -283,9 +317,6 @@ http.createServer((req, res) => {
       const obj = (req.headers.accept ?? "").includes("vnd.pgrst.object");
       return obj ? (rows.length === 1 ? send(res, 200, rows[0]) : send(res, 406, err("PGRST116", "no rows"))) : send(res, 200, rows);
     }
-    if (p === "/rest/v1/propiedades" && req.method === "GET" && url.searchParams.get("select")?.replace(/\s/g, "").includes("unidades(id,identificador,estado)") && userOf(req)?.[1].id === "u-maria") {
-      return send(res, 200, [{ id: "pp1", nombre: "[FICTICIO] Colotlán", ciudad: "Colotlán", unidades: [{ id: "u1", identificador: "Casa 1", estado: "rentada" }, { id: "u2", identificador: "Casa 3", estado: "vacia" }] }]);
-    }
     if (p.startsWith("/rest/v1/")) return rest(req, res, url, raw);
 
     // Storage
@@ -294,6 +325,10 @@ http.createServer((req, res) => {
     const rm = p.match(/^\/storage\/v1\/object\/([^/]+)$/);
     if (rm && req.method === "DELETE") { const { prefixes } = JSON.parse(raw); prefixes.forEach((x) => storage.delete(`${rm[1]}/${x}`)); return send(res, 200, prefixes.map((name) => ({ name }))); }
     const sg = p.match(/^\/storage\/v1\/object\/sign\/([^/]+)\/(.+)$/);
+    if (sg && req.method === "POST") {
+      const quien = propietarioDe(req);
+      if (quien && !puedeLeerArchivo(quien, sg[1], decodeURIComponent(sg[2]))) return send(res, 400, { statusCode: "404", error: "not_found", message: "Object not found" });
+    }
     if (sg && req.method === "POST") return send(res, 200, { signedURL: `/object/sign/${sg[1]}/${sg[2]}?token=mock` });
 
     send(res, 404, { msg: `mock: sin ruta ${req.method} ${p}` });

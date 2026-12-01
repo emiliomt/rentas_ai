@@ -3,7 +3,7 @@
 Administración de propiedades en renta (México): cobramos al inquilino, administramos la unidad y liquidamos al
 propietario cada mes. Comisión = % de la renta cobrada (por propietario; por defecto 5 %).
 
-> Estado: **paso 5 de 7** — liquidaciones y estado de cuenta en PDF. (El README se completa en el paso 7.)
+> Estado: **paso 6 de 7** — portal del propietario. (El README se completa en el paso 7.)
 
 ## Base de datos
 
@@ -16,6 +16,7 @@ supabase/
     20260101000004_sync_estado_unidad.sql   la unidad pasa a rentada/vacía según su contrato activo
     20260101000005_cobranza_reglas.sql      un pago no excede el saldo del cargo; incidencias.resuelta_en automática
     20260101000006_liquidaciones.sql        vistas de movimientos liquidables + marcar_liquidacion_pagada() atómica
+    20260101000007_storage_propietario.sql  el propietario solo lee comprobantes de GASTOS y fotos de incidencias
   seed.sql                       DATOS FICTICIOS (2 propietarios, 3 propiedades, 8 unidades)
   tests/                         pruebas SQL de RLS/triggers + runner sin Docker
 ```
@@ -121,9 +122,25 @@ neto = rentas cobradas − comisión − gastos atribuibles + saldo anterior
   terminación; los borradores salen rotulados «BORRADOR». Lo comparten admin y portal: el acceso lo decide RLS (el propietario solo ve las pagadas).
 - Cálculo en `src/domain/liquidacion.ts` (centavos enteros, con pruebas); la identidad del neto la garantiza un CHECK de la base.
 
+### Portal del propietario (paso 6)
+Solo lectura, móvil primero. Rutas `/portal/*`; los datos salen con la **sesión del propietario**, así que RLS decide qué ve
+(más un filtro explícito por propietario como segunda barrera).
+
+| Pantalla | Qué muestra |
+|---|---|
+| Mis unidades (`/portal`) | Unidades por propiedad con estado, inquilino (solo nombre), renta, fin de contrato (y aviso a ≤ 60 días), cobro del mes (pagado/parcial/vencido con saldo), cobrado vs esperado y última liquidación **pagada** |
+| Pagos (`/portal/pagos`) | Por mes: renta de cada unidad con su estado y los pagos recibidos (por liquidar / liquidado) |
+| Gastos (`/portal/gastos`) | Por mes: todos los gastos de sus unidades con comprobante; distingue «se descontará», «descontado en liquidación» y «lo absorbe Anzu» |
+| Incidencias (`/portal/incidencias`) | Abiertas por defecto (o todas) con prioridad, estado y fotos |
+| Liquidaciones (`/portal/liquidaciones`) | Solo las pagadas, con desglose y **PDF** descargable |
+
+**Privacidad (decisión de diseño):** el propietario ve el *nombre* del inquilino, nunca su teléfono, correo, aval ni contrato. En Storage solo
+puede leer comprobantes de **gastos** y fotos de incidencias de sus unidades; **no** los comprobantes de pago de los inquilinos (traen datos
+bancarios) ni el PDF del contrato (migración 7, probada en SQL). Si prefieres mostrar los comprobantes de pago, es un cambio de una línea en esa política.
+
 ### Pruebas de humo (sin Supabase real)
 `scripts/smoke/` levanta un Supabase falso (Auth + mini PostgREST en memoria + Storage) y maneja la app con Playwright en vista móvil y escritorio:
-`e2e.cjs` (login y roles), `e2e-crud.cjs` (CRUD) `e2e-ops.cjs` (dashboard, cobranza, gastos, incidencias) y `e2e-liquidaciones.cjs` (liquidaciones y PDF; lee el PDF con `pdftotext`). Es un simulador: no ejerce RLS ni Postgres real (eso lo cubre `npm run test:db`).
+`e2e.cjs` (login y roles), `e2e-crud.cjs` (CRUD) `e2e-ops.cjs` (dashboard, cobranza, gastos, incidencias) `e2e-liquidaciones.cjs` (liquidaciones y PDF; lee el PDF con `pdftotext`) y `e2e-portal.cjs` (portal; el simulador emula RLS de propietario y verifica que no se ve lo de otro). Es un simulador: no ejerce RLS ni Postgres real (eso lo cubre `npm run test:db`).
 Requiere Playwright disponible. Tres terminales (o en segundo plano):
 ```bash
 node scripts/smoke/mock-supabase.mjs
@@ -133,5 +150,6 @@ node scripts/smoke/e2e.cjs /tmp       # el argumento es la carpeta de capturas
 node scripts/smoke/e2e-crud.cjs /tmp  # reinicia el mock entre corridas; define también SUPABASE_SERVICE_ROLE_KEY=cualquier-valor
 node scripts/smoke/e2e-ops.cjs /tmp
 node scripts/smoke/e2e-liquidaciones.cjs /tmp
+node scripts/smoke/e2e-portal.cjs /tmp
 ```
 No sustituye probar contra Supabase real.
