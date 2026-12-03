@@ -36,6 +36,15 @@ export function estadoConfig(env: Record<string, string | undefined> = process.e
   return { ok: faltantes.length === 0 && !invalidas.some((i) => i.startsWith("NEXT_PUBLIC_")), faltantes, invalidas, advertencias };
 }
 
+/**
+ * Cabeceras para llamar a la API de Supabase con una llave a mano (fetch). Las llaves nuevas
+ * (`sb_publishable_…` / `sb_secret_…`) NO son JWT: van solo en `apikey`; mandarlas también como
+ * `Authorization: Bearer` las rechaza el gateway. Las llaves clásicas (JWT `eyJ…`) admiten ambas.
+ */
+export function cabecerasApi(llave: string): Record<string, string> {
+  return llave.startsWith("eyJ") ? { apikey: llave, authorization: `Bearer ${llave}` } : { apikey: llave };
+}
+
 let avisado = false;
 /** Deja el motivo en los logs de Railway (una vez por instancia). */
 export function registrarConfigRota(c: EstadoConfig) {

@@ -370,3 +370,18 @@ begin
   reset role;
   delete from public.liquidaciones where id in (l0, l1);
 end $$;
+
+-- ============ service_role: privilegios explícitos (crons, crear accesos, /api/health) ============
+do $$
+declare n int;
+begin
+  set local role service_role;
+  select count(*) into n from public.profiles;
+  assert n >= 3, 'service_role lee profiles';
+  insert into public.recordatorios_log (cargo_id, tipo) select id, 'atrasado' from public.cargos limit 1;
+  assert (select count(*) from public.configuracion) = 1, 'service_role lee configuración';
+  perform public.actualizar_estados_cargos();                 -- el cron diario solo corre con service_role
+  perform 1 from public.v_pagos_liquidables limit 1;
+  reset role;
+  delete from public.recordatorios_log;
+end $$;

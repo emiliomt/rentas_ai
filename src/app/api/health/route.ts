@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { estadoConfig } from "@/lib/config";
+import { cabecerasApi, estadoConfig } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 
@@ -22,7 +22,7 @@ export async function GET() {
   const base = process.env.NEXT_PUBLIC_SUPABASE_URL!.replace(/\/+$/, "");
   const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
   try {
-    const r = await fetch(`${base}/auth/v1/health`, { headers: { apikey: anon }, signal: AbortSignal.timeout(5000), cache: "no-store" });
+    const r = await fetch(`${base}/auth/v1/health`, { headers: cabecerasApi(anon), signal: AbortSignal.timeout(5000), cache: "no-store" });
     respuesta.supabase = r.ok;
     if (!r.ok) problemas.push(`Supabase respondió ${r.status}: revisa que la URL y la anon key sean del mismo proyecto`);
   } catch {
@@ -35,7 +35,7 @@ export async function GET() {
   if (respuesta.supabase && service) {
     try {
       const r = await fetch(`${base}/rest/v1/configuracion?select=id&limit=1`, {
-        headers: { apikey: service, authorization: `Bearer ${service}` }, signal: AbortSignal.timeout(5000), cache: "no-store",
+        headers: cabecerasApi(service), signal: AbortSignal.timeout(5000), cache: "no-store",
       });
       respuesta.esquema = r.ok;
       if (!r.ok) problemas.push(r.status === 404 ? "Las migraciones no están aplicadas en Supabase (falta la tabla configuracion): ejecuta `supabase db push`" : `La service role no pudo leer el esquema (${r.status})`);

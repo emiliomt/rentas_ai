@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estadoConfig, paginaConfigRota } from "./config";
+import { cabecerasApi, estadoConfig, paginaConfigRota } from "./config";
 
 const bueno = { NEXT_PUBLIC_SUPABASE_URL: "https://abc.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon", SUPABASE_SERVICE_ROLE_KEY: "svc", CRON_SECRET: "x".repeat(32) };
 
@@ -35,5 +35,11 @@ describe("estadoConfig", () => {
     expect(html).toContain("falta NEXT_PUBLIC_SUPABASE_URL");
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
+  });
+
+  it("llaves nuevas (sb_…) solo en apikey; llaves clásicas (JWT) también como Bearer", () => {
+    expect(cabecerasApi("sb_secret_abc")).toEqual({ apikey: "sb_secret_abc" });
+    expect(cabecerasApi("sb_publishable_abc")).toEqual({ apikey: "sb_publishable_abc" });
+    expect(cabecerasApi("eyJhbGciOi.payload.firma")).toEqual({ apikey: "eyJhbGciOi.payload.firma", authorization: "Bearer eyJhbGciOi.payload.firma" });
   });
 });

@@ -1,8 +1,11 @@
 -- Simula lo mínimo de Supabase (roles, auth, storage) para probar migraciones/seed/RLS en un Postgres
 -- desechable SIN Docker. No usar contra Supabase real.
-create role anon nologin;
-create role authenticated nologin;
-create role service_role nologin bypassrls;
+-- Los roles son del clúster (no de la base): se crean solo si faltan, para poder repetir el shim en otra base.
+do $$ begin
+  if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if;
+  if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if;
+  if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin bypassrls; end if;
+end $$;
 
 create schema extensions;
 create extension pgcrypto schema extensions;

@@ -10,31 +10,30 @@ propietario cada mes. Comisión = % de la renta cobrada (por propietario; por de
 Orden recomendado (la app compila aunque falte configuración, pero **no abre** hasta completarla):
 
 **1. Supabase (nube)**
-1. Crea un proyecto en [supabase.com](https://supabase.com). En *Project Settings → API* copia la **Project URL**, la **anon key** y la **service_role key**.
+1. Crea un proyecto en [supabase.com](https://supabase.com). En *Project Settings → API Keys* copia la **Project URL**, la **publishable key** (`sb_publishable_…`) y la **secret key** (`sb_secret_…`). Las llaves clásicas (`anon` / `service_role`, pestaña *Legacy API keys*) también sirven; la app acepta ambos tipos.
 2. En *Authentication → Providers → Email* desactiva el registro público (*Allow new users to sign up*): los usuarios los crea el admin.
-3. Aplica las migraciones desde tu computadora (**no** ejecutes `seed.sql`: crea usuarios con contraseña conocida):
-   ```bash
-   supabase login
-   supabase link --project-ref <ref-de-tu-proyecto>
-   supabase db push
-   ```
+3. Crea las tablas, reglas de seguridad y buckets **sin instalar nada**: abre *SQL Editor → New query*, pega **todo** el contenido de [`supabase/aplicar-en-sql-editor.sql`](supabase/aplicar-en-sql-editor.sql) y pulsa *Run* (una sola vez, en un proyecto vacío). Va dentro de una transacción: si algo falla, no se aplica nada y puedes reintentar. **No ejecutes `seed.sql`**: crea usuarios con contraseña conocida.
+   - Alternativa con el CLI: `supabase link --project-ref <ref>` y `supabase db push`.
+   - El archivo se genera con `npm run db:bundle` desde `supabase/migrations/` (una prueba falla si se desactualiza).
 
 **2. Railway — variables** (*Service → Variables*, antes del primer deploy; si las agregas después, vuelve a desplegar)
 
 | Variable | Valor | Obligatoria |
 |---|---|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | `https://<ref>.supabase.co` (con `https://`) | **sí** |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | anon key | **sí** |
-| `SUPABASE_SERVICE_ROLE_KEY` | service_role key (**secreta**, solo servidor) | para crear accesos de propietarios y para los crons |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | la **publishable key** (o la `anon`) | **sí** |
+| `SUPABASE_SERVICE_ROLE_KEY` | la **secret key** (o la `service_role`). **Secreta**, solo servidor | para crear accesos de propietarios y para los crons |
 | `CRON_SECRET` | cadena aleatoria de ≥ 16 caracteres | para los crons |
 
 Railway detecta Next.js solo: compila con `npm run build` y arranca con `npm run start` (usa el `PORT` que Railway asigna).
 
-**3. Crear el primer administrador** (sin esto nadie puede entrar). Con las mismas variables en tu `.env.local`:
-```bash
-npm run crear-admin -- tucorreo@dominio.com "Tu Nombre"
-```
-Imprime una contraseña temporal una sola vez; cámbiala en *Mi cuenta*. Es idempotente y no convierte a un propietario en admin.
+**3. Crear el primer administrador** (sin esto nadie puede entrar):
+- **Sin terminal:** en Supabase → *Authentication → Users → Add user → Create new user* (tu correo y una contraseña, con **Auto Confirm User** marcado). Luego, en *SQL Editor*:
+  ```sql
+  insert into public.profiles (id, rol, nombre)
+  select id, 'admin', 'Tu Nombre' from auth.users where email = 'tucorreo@dominio.com';
+  ```
+- **Con terminal** (con las variables en tu `.env.local`): `npm run crear-admin -- tucorreo@dominio.com "Tu Nombre"`. Es idempotente y no convierte a un propietario en admin.
 
 **4. Verifica** abriendo `https://<tu-app>.up.railway.app/api/health`:
 
@@ -64,6 +63,8 @@ supabase/
     20260101000005_cobranza_reglas.sql      un pago no excede el saldo del cargo; incidencias.resuelta_en automática
     20260101000006_liquidaciones.sql        vistas de movimientos liquidables + marcar_liquidacion_pagada() atómica
     20260101000007_storage_propietario.sql  el propietario solo lee comprobantes de GASTOS y fotos de incidencias
+    20260101000008_service_role.sql         privilegios explícitos de service_role (crons, accesos, /api/health)
+  aplicar-en-sql-editor.sql      todas las migraciones en un archivo, para pegar en el SQL Editor (generado)
   seed.sql                       DATOS FICTICIOS (2 propietarios, 3 propiedades, 8 unidades)
   tests/                         pruebas SQL de RLS/triggers + runner sin Docker
 ```

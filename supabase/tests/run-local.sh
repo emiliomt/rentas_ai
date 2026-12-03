@@ -15,4 +15,13 @@ echo "› shim de Supabase";  "${P[@]}" -f "$ROOT/supabase/tests/shim_supabase.s
 for f in "$ROOT"/supabase/migrations/*.sql; do echo "› migración $(basename "$f")"; "${P[@]}" -f "$f"; done
 echo "› seed";              "${P[@]}" -f "$ROOT/supabase/seed.sql"
 echo "› pruebas de RLS/triggers"; "${P[@]}" -f "$ROOT/supabase/tests/rls.sql"
+
+# Segunda pasada: el paquete único del SQL Editor debe dejar la base idéntica (mismas pruebas)
+echo "› paquete único (aplicar-en-sql-editor.sql) en una base nueva"
+"$PGBIN/createdb" -h "$DATA" -p "$PORT" -U postgres bundle
+PB=("$PGBIN/psql" -h "$DATA" -p "$PORT" -U postgres -d bundle -v ON_ERROR_STOP=1 -q)
+"${PB[@]}" -f "$ROOT/supabase/tests/shim_supabase.sql"
+"${PB[@]}" -f "$ROOT/supabase/aplicar-en-sql-editor.sql"
+"${PB[@]}" -f "$ROOT/supabase/seed.sql"
+"${PB[@]}" -f "$ROOT/supabase/tests/rls.sql"
 echo "✔ todo OK"
