@@ -6,12 +6,14 @@ export const NAV_ADMIN: Seccion[] = [
   { href: "/admin/cobranza", etiqueta: "Cobranza", principal: true },
   { href: "/admin/gastos", etiqueta: "Gastos", principal: true },
   { href: "/admin/incidencias", etiqueta: "Incidencias", principal: true },
+  { href: "/admin/recordatorios", etiqueta: "Recordatorios" },
   { href: "/admin/liquidaciones", etiqueta: "Liquidaciones" },
   { href: "/admin/propietarios", etiqueta: "Propietarios" },
   { href: "/admin/propiedades", etiqueta: "Propiedades" },
   { href: "/admin/unidades", etiqueta: "Unidades" },
   { href: "/admin/inquilinos", etiqueta: "Inquilinos" },
   { href: "/admin/contratos", etiqueta: "Contratos" },
+  { href: "/admin/configuracion", etiqueta: "Configuración" },
 ];
 
 export const NAV_PORTAL: Seccion[] = [

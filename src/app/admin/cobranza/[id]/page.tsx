@@ -10,7 +10,8 @@ import { un } from "@/lib/consultas";
 import { capitalizar, formatFecha, formatPeriodo, hoyMx } from "@/lib/dates";
 import { formatMXN } from "@/lib/money";
 import { createClient } from "@/lib/supabase/server";
-import { eliminarPago, registrarPago } from "../actions";
+import { actualizarCargo, eliminarCargo, eliminarPago, registrarPago } from "../actions";
+import type { Campo } from "@/components/crud/tipos";
 import { camposPago, ETIQUETA_CARGO, ETIQUETA_METODO, TONO_CARGO } from "../campos";
 
 export const metadata = { title: "Cargo" };
@@ -96,6 +97,21 @@ export default async function CargoPage({ params, searchParams }: { params: Prom
             accion={registrarPago.bind(null, c.id)} />
         )}
       </section>
+
+      <section className="mt-10 border-t border-stone-200 pt-6">
+        <h2 className="mb-1 font-semibold">Ajustar cargo</h2>
+        <p className="mb-3 text-sm text-stone-600">Para un prorrateo o un descuento acordado. El monto no puede quedar por debajo de lo ya pagado.</p>
+        <FormularioCrud campos={CAMPOS_CARGO} valores={{ monto: Number(c.monto).toFixed(2), vence: c.vence }}
+          prefijoId="ajuste" accion={actualizarCargo.bind(null, c.id)} guardar="Guardar ajuste" cancelarHref={`/admin/cobranza?mes=${c.periodo.slice(0, 7)}`} />
+        {pagos.length === 0 ? (
+          <div className="mt-6"><BotonEliminar accion={eliminarCargo.bind(null, c.id, c.periodo)} etiqueta="Eliminar cargo" confirmar="¿Eliminar este cargo? Se puede volver a generar con «Generar cargos»." /></div>
+        ) : null}
+      </section>
     </div>
   );
 }
+
+const CAMPOS_CARGO: Campo[] = [
+  { nombre: "monto", etiqueta: "Monto (MXN)", tipo: "text", inputMode: "decimal", requerido: true, mitad: true },
+  { nombre: "vence", etiqueta: "Vence", tipo: "date", requerido: true, mitad: true },
+];

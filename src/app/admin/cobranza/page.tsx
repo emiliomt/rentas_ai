@@ -1,9 +1,10 @@
-import { Encabezado, Filtros, Insignia, ItemLista, Lista, SelectorMes } from "@/components/crud/ui";
+import { Encabezado, Filtros, Flash, Insignia, ItemLista, Lista, SelectorMes } from "@/components/crud/ui";
 import { diasAtraso, resumenMes, saldoCentavos, type CargoBase, type EstadoCargo } from "@/domain/cobranza";
 import { un } from "@/lib/consultas";
 import { formatFecha, formatPeriodo, hoyMx, mesDeParametro, primerDiaMes, sumarMeses } from "@/lib/dates";
 import { formatMXN } from "@/lib/money";
 import { createClient } from "@/lib/supabase/server";
+import { generarCargosDelMes } from "./actions";
 import { ETIQUETA_CARGO, TONO_CARGO } from "./campos";
 
 export const metadata = { title: "Cobranza" };
@@ -18,7 +19,7 @@ type Fila = CargoBase & {
 
 const ORDEN: Record<EstadoCargo, number> = { vencido: 0, parcial: 1, pendiente: 2, pagado: 3 };
 
-export default async function CobranzaPage({ searchParams }: { searchParams: Promise<{ mes?: string; estado?: string }> }) {
+export default async function CobranzaPage({ searchParams }: { searchParams: Promise<{ mes?: string; estado?: string; ok?: string; n?: string; e?: string; o?: string; err?: string }> }) {
   const sp = await searchParams;
   const hoy = hoyMx();
   const mes = mesDeParametro(sp.mes) ?? primerDiaMes(hoy);
@@ -35,10 +36,17 @@ export default async function CobranzaPage({ searchParams }: { searchParams: Pro
     .filter((c) => !estado || c.estado === estado)
     .sort((a, b) => ORDEN[a.estado] - ORDEN[b.estado] || a.vence.localeCompare(b.vence));
   const extraMes = `&mes=${mes.slice(0, 7)}`;
+  const puedeGenerar = mes <= primerDiaMes(hoy); // no se generan cargos de meses futuros
+  const n = (v?: string) => Math.max(0, Math.min(9999, Number.parseInt(v ?? "0", 10) || 0));
+  const mensajeGenerar = sp.ok === "generados"
+    ? `${n(sp.n) === 0 ? "No hubo cargos nuevos" : `Se crearon ${n(sp.n)} cargo(s)`}${n(sp.e) ? `; ${n(sp.e)} ya existía(n)` : ""}${n(sp.o) ? `; ${n(sp.o)} contrato(s) sin cargo este mes por su vigencia` : ""}.`
+    : undefined;
 
   return (
     <div>
       <Encabezado titulo="Cobranza" />
+      <Flash clave={mensajeGenerar ? "g" : undefined} mensajes={{ g: mensajeGenerar ?? "" }} />
+      {sp.err === "generar" ? <p role="alert" className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">No se pudieron generar los cargos. Intenta de nuevo.</p> : null}
       <SelectorMes base="/admin/cobranza" mes={mes} anterior={sumarMeses(mes, -1)} siguiente={sumarMeses(mes, 1)}
         etiqueta={formatPeriodo(mes)} extra={estado ? `&estado=${estado}` : ""} />
 
@@ -55,6 +63,11 @@ export default async function CobranzaPage({ searchParams }: { searchParams: Pro
       {!error && todos.length === 0 ? (
         <p className="rounded-xl border border-dashed border-stone-300 bg-white p-6 text-center text-stone-600">
           No hay cargos para {formatPeriodo(mes)}. Se generan automáticamente el día 1 de cada mes para los contratos activos.
+          {puedeGenerar ? (
+            <form action={generarCargosDelMes.bind(null, mes.slice(0, 7))} className="mt-3">
+              <button className="rounded-lg bg-anzu-600 px-4 py-2.5 text-sm font-medium text-white">Generar cargos de {formatPeriodo(mes)}</button>
+            </form>
+          ) : null}
         </p>
       ) : filas.length === 0 ? (
         <p className="py-6 text-center text-stone-500">Sin cargos con ese filtro.</p>
@@ -79,6 +92,11 @@ export default async function CobranzaPage({ searchParams }: { searchParams: Pro
           })}
         </Lista>
       )}
+      {puedeGenerar && todos.length > 0 ? (
+        <form action={generarCargosDelMes.bind(null, mes.slice(0, 7))} className="mt-4 text-sm text-stone-500">
+          ¿Diste de alta un contrato después del día 1? <button className="text-anzu-700 underline">Generar cargos faltantes de este mes</button>
+        </form>
+      ) : null}
     </div>
   );
 }

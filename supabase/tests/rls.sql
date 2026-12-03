@@ -385,3 +385,17 @@ begin
   reset role;
   delete from public.recordatorios_log;
 end $$;
+
+-- ============ configuración: datos de pago y acceso ============
+do $$
+begin
+  update public.configuracion set datos_pago = 'BBVA · CLABE 000000000000000000 · Anzu Rentas' where id = 1;
+  begin update public.configuracion set datos_pago = repeat('x', 501) where id = 1;
+        assert false, 'datos_pago > 500 caracteres debe fallar'; exception when check_violation then null; end;
+  begin update public.configuracion set dias_gracia = 61 where id = 1;
+        assert false, 'días de gracia > 60 deben fallar'; exception when check_violation then null; end;
+  perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000002","role":"authenticated"}', true);
+  set local role authenticated;
+  assert (select count(*) from public.configuracion) = 0, 'un propietario no lee la configuración (datos de pago)';
+  reset role;
+end $$;

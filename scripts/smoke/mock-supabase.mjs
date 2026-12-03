@@ -19,8 +19,8 @@ const db = {
     { id: "u-admin", rol: "admin", propietario_id: null, nombre: "Operador" },
     { id: "u-maria", rol: "propietario", propietario_id: MARIA, nombre: "María Garza" },
   ],
-  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [],
-  configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3 }],
+  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [], recordatorios_log: [],
+  configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3, dias_aviso_previo: 3, datos_pago: null }],
 };
 const storage = new Set();
 
@@ -208,6 +208,15 @@ function rest(req, res, url, raw) {
     return send(res, code, rows);
   };
   if (tabla.startsWith("rpc/")) {
+    if (tabla === "rpc/actualizar_estados_cargos") {
+      if (userOf(req)) return send(res, 403, err("42501", "permission denied for function actualizar_estados_cargos"));
+      let cambiados = 0;
+      for (const c of db.cargos) {
+        if (c.estado === "pagado") continue;
+        const antes = c.estado; recalcCargo(c.id); if (c.estado !== antes) cambiados++;
+      }
+      return send(res, 200, cambiados);
+    }
     if (tabla !== "rpc/marcar_liquidacion_pagada") return send(res, 404, err("42883", "function does not exist"));
     const e = marcarPagada(JSON.parse(raw || "{}"), "u-admin"); return e ? send(res, 400, e) : send(res, 200, null);
   }
@@ -232,6 +241,11 @@ function rest(req, res, url, raw) {
     for (const f of filas) {
       if ((req.headers.prefer ?? "").includes("merge-duplicates") && f.id && db[tabla].some((x) => x.id === f.id)) { // upsert
         Object.assign(db[tabla].find((x) => x.id === f.id), f); nuevas.push(f); continue;
+      }
+      const llaves = { cargos: ["contrato_id", "periodo"], recordatorios_log: ["cargo_id", "tipo", "fecha"] }[tabla];
+      if (llaves && db[tabla].some((x) => llaves.every((k) => x[k] === f[k]))) {
+        if ((req.headers.prefer ?? "").includes("ignore-duplicates")) continue; // ON CONFLICT DO NOTHING
+        return send(res, 409, err("23505", `duplicate key value violates unique constraint "${tabla}_${llaves.join("_")}_key"`));
       }
       const fila = { id: randomUUID(), created_at: new Date().toISOString(), ...f };
       const e = validarInsert(tabla, fila) ?? reglasEspeciales(tabla, fila, true); if (e) return send(res, 409, e);

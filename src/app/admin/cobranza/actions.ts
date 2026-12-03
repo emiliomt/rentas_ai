@@ -9,6 +9,10 @@ import { un } from "@/lib/consultas";
 import { estadoDb, estadoDesdeZod, planoDeForm, type EstadoForm } from "@/lib/crud";
 import { hoyMx } from "@/lib/dates";
 import { saldoCentavos } from "@/domain/cobranza";
+import { generarCargos } from "@/lib/cargos";
+import { periodoValido } from "@/lib/liquidaciones";
+import { aCentavos } from "@/lib/money";
+import { cargoSchema } from "@/lib/validation/operacion";
 import { createClient } from "@/lib/supabase/server";
 import { pagoSchema } from "@/lib/validation/operacion";
 
@@ -61,4 +65,57 @@ export async function eliminarPago(cargoId: string, pagoId: string, _previo: Est
   revalidatePath("/admin/cobranza");
   revalidatePath("/admin");
   redirect(`/admin/cobranza/${cargoId}?ok=pago-eliminado`);
+}
+
+/** Boton «Generar cargos» de Cobranza: misma funcion que el cron, con la sesion del admin. Idempotente. */
+export async function generarCargosDelMes(periodo: string): Promise<void> {
+  await requireAdmin();
+  const mes = periodoValido(periodo);
+  if (!mes) redirect("/admin/cobranza");
+  const r = await generarCargos(await createClient(), mes);
+  revalidatePath("/admin/cobranza");
+  revalidatePath("/admin");
+  const base = `/admin/cobranza?mes=${mes.slice(0, 7)}`;
+  redirect(r.ok ? `${base}&ok=generados&n=${r.creados}&e=${r.yaExistian}&o=${r.omitidos}` : `${base}&err=generar`);
+}
+
+/** Ajuste puntual de un cargo (prorrateo o descuento acordado). El monto no puede quedar por debajo de lo ya pagado. */
+export async function actualizarCargo(cargoId: string, _previo: EstadoForm, fd: FormData): Promise<EstadoForm> {
+  await requireAdmin();
+  if (!idValido(cargoId)) return { ok: false, mensaje: "Cargo no válido." };
+  const parsed = cargoSchema.safeParse(planoDeForm(fd));
+  if (!parsed.success) return estadoDesdeZod(parsed.error, fd);
+
+  const supabase = await createClient();
+  const { data: cargo } = await supabase.from("cargos").select("id, pagos(monto)").eq("id", cargoId).maybeSingle();
+  if (!cargo) return { ok: false, mensaje: "El cargo ya no existe.", valores: planoDeForm(fd) };
+  const pagado = ((cargo.pagos ?? []) as { monto: number }[]).reduce((s, p) => s + aCentavos(p.monto), 0);
+  if (aCentavos(parsed.data.monto) < pagado) {
+    return {
+      ok: false, mensaje: "Revisa los campos marcados.",
+      errores: { monto: `Ya se pagó más que eso: el monto no puede ser menor a $${(pagado / 100).toFixed(2)}` },
+      valores: planoDeForm(fd),
+    };
+  }
+  const { error } = await supabase.from("cargos").update(parsed.data).eq("id", cargoId); // el trigger recalcula el estado
+  if (error) return estadoDb(error, fd);
+  revalidatePath("/admin/cobranza");
+  revalidatePath(`/admin/cobranza/${cargoId}`);
+  revalidatePath("/admin");
+  return { ok: true, mensaje: "Cargo actualizado.", valores: planoDeForm(fd) };
+}
+
+export async function eliminarCargo(cargoId: string, periodo: string, _previo: EstadoForm, fd: FormData): Promise<EstadoForm> {
+  await requireAdmin();
+  if (!idValido(cargoId)) return { ok: false, mensaje: "Cargo no válido." };
+  const supabase = await createClient();
+  const { error } = await supabase.from("cargos").delete().eq("id", cargoId);
+  if (error) {
+    const e = estadoDb(error, fd, "eliminar");
+    if (error.code === "23503") e.mensaje = "Este cargo ya tiene pagos y no se puede eliminar. Quita primero los pagos.";
+    return e;
+  }
+  revalidatePath("/admin/cobranza");
+  revalidatePath("/admin");
+  redirect(`/admin/cobranza?mes=${periodo.slice(0, 7)}`);
 }

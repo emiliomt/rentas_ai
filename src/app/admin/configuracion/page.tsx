@@ -1,0 +1,34 @@
+import { FormularioCrud } from "@/components/crud/formulario";
+import type { Campo } from "@/components/crud/tipos";
+import { Encabezado } from "@/components/crud/ui";
+import { valoresDeFila } from "@/lib/crud";
+import { createClient } from "@/lib/supabase/server";
+import { guardarConfiguracion } from "./actions";
+
+export const metadata = { title: "Configuración" };
+
+const CAMPOS: Campo[] = [
+  { nombre: "dias_gracia", etiqueta: "Días de gracia", tipo: "number", paso: "1", min: "0", max: "60", inputMode: "numeric", requerido: true, mitad: true,
+    ayuda: "Un cargo pasa a «vencido» cuando han pasado su día de pago + estos días sin cubrirse." },
+  { nombre: "dias_aviso_previo", etiqueta: "Aviso previo (días antes)", tipo: "number", paso: "1", min: "0", max: "30", inputMode: "numeric", requerido: true, mitad: true,
+    ayuda: "Recordatorio de WhatsApp N días antes del vencimiento. 0 = sin aviso previo." },
+  { nombre: "comision_default_pct", etiqueta: "Comisión por defecto (%)", tipo: "number", paso: "0.01", min: "0", max: "100", inputMode: "decimal", requerido: true,
+    ayuda: "Se propone al dar de alta un propietario nuevo. No cambia la de los propietarios existentes." },
+  { nombre: "datos_pago", etiqueta: "Datos de pago para los recordatorios", tipo: "textarea",
+    ayuda: "Banco, CLABE, beneficiario… Se agrega al mensaje de WhatsApp. Máx. 500 caracteres." },
+];
+
+const CLAVES = ["dias_gracia", "dias_aviso_previo", "comision_default_pct", "datos_pago"];
+
+export default async function ConfiguracionPage() {
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("configuracion").select("*").eq("id", 1).maybeSingle();
+  return (
+    <div className="max-w-2xl">
+      <Encabezado titulo="Configuración" />
+      {error || !data ? <p role="alert" className="text-sm text-red-700">No se pudo cargar la configuración. ¿Se aplicaron las migraciones?</p> : (
+        <FormularioCrud campos={CAMPOS} valores={valoresDeFila(data, CLAVES)} accion={guardarConfiguracion} cancelarHref="/admin" />
+      )}
+    </div>
+  );
+}

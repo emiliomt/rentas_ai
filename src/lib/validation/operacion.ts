@@ -51,3 +51,9 @@ const incidenciaBase = z.object({
 
 export const incidenciaCrearSchema = incidenciaBase.omit({ estado: true });
 export const incidenciaEditarSchema = incidenciaBase.omit({ unidad_id: true });
+
+/** Ajuste de un cargo ya generado. */
+export const cargoSchema = z.object({
+  monto: dinero(0.01, "El monto debe ser mayor a 0"),
+  vence: fechaIso,
+});

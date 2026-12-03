@@ -1,214 +1,228 @@
 # Anzu Rentas
 
-Administración de propiedades en renta (México): cobramos al inquilino, administramos la unidad y liquidamos al
-propietario cada mes. Comisión = % de la renta cobrada (por propietario; por defecto 5 %).
+Administración de propiedades en renta (México). **El cliente es el propietario**: Anzu le cobra la renta al inquilino,
+administra la unidad y le paga al propietario cada mes. La comisión es un % de la renta cobrada (por propietario; por defecto 5 %).
+Interfaz en español (es-MX), montos en MXN, zona horaria `America/Monterrey`, móvil primero. Sin pagos en línea.
 
-> Estado: **paso 6 de 7** — portal del propietario (+ guía de deploy y diagnóstico). Falta el paso 7: crons. (El README se completa en el paso 7.)
+**Roles:** `admin` (operador de Anzu: ve y edita todo) · `propietario` (solo ve lo suyo, en modo lectura).
+
+> **Estado:** MVP completo (pasos 1–7). Todo se probó con pruebas unitarias, pruebas SQL contra Postgres 16 y pruebas de humo con un
+> Supabase simulado. Lo que **no** se ha probado es el flujo completo contra un proyecto real de Supabase + Railway: ver [Pendiente de validar](#pendiente-de-validar).
+
+## Índice
+1. [Stack y estructura](#stack-y-estructura)
+2. [Setup local](#setup-local)
+3. [Variables de entorno](#variables-de-entorno)
+4. [Base de datos y migraciones](#base-de-datos-y-migraciones)
+5. [Deploy en Railway](#deploy-en-railway)
+6. [Automatizaciones (crons)](#automatizaciones-crons)
+7. [Qué hace cada pantalla](#qué-hace-cada-pantalla)
+8. [Reglas de negocio](#reglas-de-negocio)
+9. [Seguridad y privacidad](#seguridad-y-privacidad)
+10. [Pruebas](#pruebas)
+11. [Preparado para después](#preparado-para-después)
+12. [Pendiente de validar](#pendiente-de-validar)
+
+## Stack y estructura
+Next.js 15 (App Router) · TypeScript estricto · Tailwind 4 · Supabase (Postgres, Auth, Storage) · zod · Vitest · `@react-pdf/renderer` · deploy en Railway.
+
+```
+src/
+  app/admin/…      pantallas de admin (dashboard, cobranza, gastos, incidencias, liquidaciones, recordatorios, catálogos, configuración)
+  app/portal/…     portal del propietario (solo lectura)
+  app/api/         cron/* (protegidos con CRON_SECRET), liquidaciones/[id]/pdf, health
+  domain/          lógica de negocio PURA y probada: cobranza, liquidación, cargos mensuales, recordatorios, acceso por rol
+  lib/             supabase, validaciones zod, dinero/fechas es-MX, archivos, PDF, configuración de despliegue
+  services/        ingesta-comprobantes.ts (interfaz preparada, sin conectar)
+supabase/
+  migrations/      esquema, RLS, storage, reglas (fuente de verdad)
+  aplicar-en-sql-editor.sql   las migraciones en un solo archivo (generado)
+  seed.sql         DATOS FICTICIOS para desarrollo local
+  tests/           pruebas SQL de RLS/triggers + runner sin Docker
+scripts/           crear-admin, generar-sql, cron-llamar, smoke/ (pruebas de humo)
+```
+
+## Setup local
+Requisitos: Node ≥ 20 y, para la base local, el [Supabase CLI](https://supabase.com/docs/guides/cli) con Docker.
+
+```bash
+npm install
+supabase start                  # levanta Postgres/Auth/Storage locales
+supabase db reset               # aplica migraciones + seed ficticio
+cp .env.example .env.local      # llena las llaves con la salida de `supabase status`
+npm run dev                     # http://localhost:3000
+```
+
+Usuarios del seed (contraseña `demo-anzu-2026`; **solo local**): `admin@demo.anzu.test`, `maria.garza@demo.anzu.test` (propietaria, 5 %), `jorge.salinas@demo.anzu.test` (propietario, 4.5 %).
+Todos los datos del seed llevan el prefijo `[FICTICIO]`; las fechas son relativas a hoy (3 meses de cargos, un moroso, un pago parcial vencido, un contrato por vencer y liquidaciones de hace 2 meses).
+
+Sin Docker puedes probar la base con un Postgres desechable (simula roles/auth/storage de Supabase): `npm run test:db`.
+
+## Variables de entorno
+| Variable | Valor | Cuándo es necesaria |
+|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | `https://<ref>.supabase.co` (con `https://`) | **siempre** |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | publishable key (`sb_publishable_…`) o `anon` | **siempre** |
+| `SUPABASE_SERVICE_ROLE_KEY` | secret key (`sb_secret_…`) o `service_role`. **Secreta**, solo servidor | crear accesos de propietarios, crons, `crear-admin`, diagnóstico completo en `/api/health` |
+| `CRON_SECRET` | cadena aleatoria de ≥ 16 caracteres | crons (sin ella quedan deshabilitados, HTTP 503) |
+| `APP_URL` | URL pública de la app | solo en el servicio de Railway Cron (`cron-llamar.mjs`) |
+
+Si falta o es inválida alguna obligatoria, **todas** las páginas muestran «Falta configurar la aplicación» (HTTP 503) con lo que falta, y el motivo queda en los logs.
+Las llaves nuevas (`sb_…`) y las clásicas (JWT) funcionan por igual.
+
+## Base de datos y migraciones
+```
+20260101000001_schema.sql               tablas, enums, triggers (estado de cargos, congelamiento de liquidaciones)
+20260101000002_rls.sql                  helpers de rol, políticas RLS, vista portal_contratos, privilegios
+20260101000003_storage.sql              buckets privados + políticas de Storage
+20260101000004_sync_estado_unidad.sql   la unidad pasa a rentada/vacía según su contrato activo
+20260101000005_cobranza_reglas.sql      un pago no excede el saldo del cargo; incidencias.resuelta_en automática
+20260101000006_liquidaciones.sql        vistas de movimientos liquidables + marcar_liquidacion_pagada() atómica
+20260101000007_storage_propietario.sql  el propietario solo lee comprobantes de GASTOS y fotos de incidencias
+20260101000008_service_role.sql         privilegios explícitos de service_role
+20260101000009_datos_pago.sql           datos de pago para los recordatorios (configuración)
+```
+
+**Cómo aplicarlas**
+- **Local (CLI):** `supabase db reset` (incluye el seed).
+- **Proyecto en la nube, con CLI:** `supabase link --project-ref <ref>` y `supabase db push`.
+- **Proyecto en la nube, sin CLI:** pega **todo** [`supabase/aplicar-en-sql-editor.sql`](supabase/aplicar-en-sql-editor.sql) en *Supabase → SQL Editor* y ejecútalo **una sola vez** en un proyecto vacío. Va en una transacción: si algo falla, no se aplica nada. Se regenera con `npm run db:bundle` (una prueba falla si se desactualiza).
+- **Nunca ejecutes `seed.sql` en producción**: crea usuarios con contraseña conocida.
+
+**Storage** (buckets privados; el primer segmento de la ruta decide quién puede leer):
+`comprobantes/{unidad_id}/pagos|gastos/…` · `contratos/{unidad_id}/…` · `incidencias/{unidad_id}/…` · `inquilinos/{inquilino_id}/…` (solo admin).
+Tamaño máximo 10 MB; se valida la **firma real** del archivo (no la extensión) y se sirven con enlaces firmados de 5 minutos.
 
 ## Deploy en Railway
-
 Orden recomendado (la app compila aunque falte configuración, pero **no abre** hasta completarla):
 
 **1. Supabase (nube)**
-1. Crea un proyecto en [supabase.com](https://supabase.com). En *Project Settings → API Keys* copia la **Project URL**, la **publishable key** (`sb_publishable_…`) y la **secret key** (`sb_secret_…`). Las llaves clásicas (`anon` / `service_role`, pestaña *Legacy API keys*) también sirven; la app acepta ambos tipos.
+1. Crea un proyecto en [supabase.com](https://supabase.com). En *Project Settings → API Keys* copia la **Project URL**, la **publishable key** y la **secret key** (las clásicas `anon` / `service_role` están en *Legacy API keys*).
 2. En *Authentication → Providers → Email* desactiva el registro público (*Allow new users to sign up*): los usuarios los crea el admin.
-3. Crea las tablas, reglas de seguridad y buckets **sin instalar nada**: abre *SQL Editor → New query*, pega **todo** el contenido de [`supabase/aplicar-en-sql-editor.sql`](supabase/aplicar-en-sql-editor.sql) y pulsa *Run* (una sola vez, en un proyecto vacío). Va dentro de una transacción: si algo falla, no se aplica nada y puedes reintentar. **No ejecutes `seed.sql`**: crea usuarios con contraseña conocida.
-   - Alternativa con el CLI: `supabase link --project-ref <ref>` y `supabase db push`.
-   - El archivo se genera con `npm run db:bundle` desde `supabase/migrations/` (una prueba falla si se desactualiza).
+3. Aplica las migraciones (ver arriba; lo más simple: pegar `aplicar-en-sql-editor.sql` en el SQL Editor).
 
-**2. Railway — variables** (*Service → Variables*, antes del primer deploy; si las agregas después, vuelve a desplegar)
+**2. Railway — servicio web.** Variables (antes del primer deploy; si las agregas después, vuelve a desplegar): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `CRON_SECRET`.
+Railway detecta Next.js solo: compila con `npm run build` y arranca con `npm run start` (usa el `PORT` asignado).
 
-| Variable | Valor | Obligatoria |
-|---|---|---|
-| `NEXT_PUBLIC_SUPABASE_URL` | `https://<ref>.supabase.co` (con `https://`) | **sí** |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | la **publishable key** (o la `anon`) | **sí** |
-| `SUPABASE_SERVICE_ROLE_KEY` | la **secret key** (o la `service_role`). **Secreta**, solo servidor | para crear accesos de propietarios y para los crons |
-| `CRON_SECRET` | cadena aleatoria de ≥ 16 caracteres | para los crons |
-
-Railway detecta Next.js solo: compila con `npm run build` y arranca con `npm run start` (usa el `PORT` que Railway asigna).
-
-**3. Crear el primer administrador** (sin esto nadie puede entrar):
-- **Sin terminal:** en Supabase → *Authentication → Users → Add user → Create new user* (tu correo y una contraseña, con **Auto Confirm User** marcado). Luego, en *SQL Editor*:
+**3. Crear el primer administrador** (sin esto nadie puede entrar; crear el usuario en *Authentication* **no** crea su perfil):
+- **Sin terminal:** *Authentication → Users → Add user → Create new user* (correo, contraseña y **Auto Confirm User**). Luego, en *SQL Editor*:
   ```sql
   insert into public.profiles (id, rol, nombre)
-  select id, 'admin', 'Tu Nombre' from auth.users where email = 'tucorreo@dominio.com';
+  select id, 'admin', 'Tu Nombre' from auth.users where lower(email) = lower('tucorreo@dominio.com');
   ```
-- **Con terminal** (con las variables en tu `.env.local`): `npm run crear-admin -- tucorreo@dominio.com "Tu Nombre"`. Es idempotente y no convierte a un propietario en admin.
+  Debe decir `1 row affected`.
+- **Con terminal** (variables en `.env.local`): `npm run crear-admin -- tucorreo@dominio.com "Tu Nombre"`. Idempotente; no convierte a un propietario en admin.
 
 **4. Verifica** abriendo `https://<tu-app>.up.railway.app/api/health`:
 
 | Respuesta | Significa |
 |---|---|
-| `200` `{"ok":true,…}` | Todo listo: variables, Supabase y migraciones |
+| `200` `{"ok":true,…}` | Todo listo: variables, Supabase, migraciones y al menos un admin |
 | `503` + `Falta NEXT_PUBLIC_…` | Variable ausente en Railway → agrégala y redespliega |
 | `503` + `Inválida NEXT_PUBLIC_SUPABASE_URL` | Falta `https://` o está mal escrita |
 | `503` + `No se pudo conectar a Supabase` | URL de otro proyecto o proyecto pausado (los gratuitos se pausan por inactividad) |
-| `503` + `Las migraciones no están aplicadas` | Falta `supabase db push` |
-| `503` + `No existe ningún administrador` | Falta tu fila en `profiles` (paso 3 de arriba) |
-| `esquema: null` | No hay `SUPABASE_SERVICE_ROLE_KEY`, así que no se pudo verificar |
+| `503` + `Las migraciones no están aplicadas` | Falta aplicar el SQL |
+| `503` + `No existe ningún administrador` | Falta tu fila en `profiles` (paso 3) |
+| `esquema: null` | No hay `SUPABASE_SERVICE_ROLE_KEY`: no se pudo verificar |
 
-Mientras falte configuración, **todas** las páginas muestran «Falta configurar la aplicación» (HTTP 503) con la lista de lo que falta; el detalle también queda en los *Deploy Logs* de Railway (`[config] La app no puede arrancar…`).
-`/api/health` solo devuelve booleanos, nunca valores de variables. Una vez estable, puedes ponerlo como *Healthcheck Path* en Railway → *Settings*.
+`/api/health` es público pero solo devuelve booleanos, nunca valores de variables. Una vez estable puedes ponerlo como *Healthcheck Path* en Railway.
 
-**Si al iniciar sesión dice «Tu usuario aún no tiene acceso»:** el correo y la contraseña son correctos, pero ese usuario no tiene fila en `public.profiles`
-(crearlo en *Authentication → Users* no la crea). En *SQL Editor* revisa cuál es tu caso:
-```sql
-select u.email, p.rol from auth.users u left join public.profiles p on p.id = u.id order by u.created_at desc;
-```
-- `rol` vacío (null) → te falta el perfil: ejecuta el `insert … select id, 'admin', …` del paso 3 con tu correo exacto.
-- Error `relation "public.profiles" does not exist` → no se aplicó el SQL de las migraciones (paso 1).
+**5. Automatizaciones:** configura el servicio de cron (siguiente sección).
 
-Si en su lugar dice **«No pudimos verificar tu acceso por un problema del sistema»**, la app no pudo *leer* `profiles` (permisos o esquema): el motivo exacto queda en los *Deploy Logs* de Railway (`[login] no se pudo leer profiles: …`).
+**Diagnóstico de inicio de sesión**
+- *«Tu usuario aún no tiene acceso»*: el correo y la contraseña son correctos, pero ese usuario no tiene fila en `public.profiles`. En *SQL Editor*:
+  ```sql
+  select u.email, p.rol from auth.users u left join public.profiles p on p.id = u.id order by u.created_at desc;
+  ```
+  `rol` vacío → ejecuta el `insert` del paso 3 con tu correo exacto. Error `relation "public.profiles" does not exist` → faltan las migraciones.
+- *«No pudimos verificar tu acceso por un problema del sistema»*: la app no pudo *leer* `profiles` (permisos o esquema); el motivo exacto queda en los *Deploy Logs* (`[login] no se pudo leer profiles: …`).
+- *«Internal Server Error» (500)*: revisa *Deploy Logs* y `/api/health`.
 
-**Si al abrir la app ves «Internal Server Error» (500):** en versiones anteriores a este cambio era la causa más común (variables ausentes). Revisa *Deploy Logs* y `/api/health`.
+## Automatizaciones (crons)
+Tres endpoints `POST` protegidos con `Authorization: Bearer $CRON_SECRET` (comparación en tiempo constante; sin secreto configurado → 503; incorrecto → 401; otros métodos → 405). Todos son **idempotentes**: se pueden repetir sin duplicar nada.
 
-## Base de datos
-
-```
-supabase/
-  migrations/
-    20260101000001_schema.sql    tablas, enums, triggers (estado de cargos, congelamiento de liquidaciones)
-    20260101000002_rls.sql       helpers de rol, políticas RLS, vista portal_contratos, privilegios
-    20260101000003_storage.sql   buckets privados + políticas de Storage
-    20260101000004_sync_estado_unidad.sql   la unidad pasa a rentada/vacía según su contrato activo
-    20260101000005_cobranza_reglas.sql      un pago no excede el saldo del cargo; incidencias.resuelta_en automática
-    20260101000006_liquidaciones.sql        vistas de movimientos liquidables + marcar_liquidacion_pagada() atómica
-    20260101000007_storage_propietario.sql  el propietario solo lee comprobantes de GASTOS y fotos de incidencias
-    20260101000008_service_role.sql         privilegios explícitos de service_role (crons, accesos, /api/health)
-  aplicar-en-sql-editor.sql      todas las migraciones en un archivo, para pegar en el SQL Editor (generado)
-  seed.sql                       DATOS FICTICIOS (2 propietarios, 3 propiedades, 8 unidades)
-  tests/                         pruebas SQL de RLS/triggers + runner sin Docker
-```
-
-### Con Supabase CLI (Docker)
-```bash
-supabase start
-supabase db reset        # aplica migraciones + seed
-```
-
-### Sin Docker (Postgres desechable, simula roles/auth/storage de Supabase)
-```bash
-bash supabase/tests/run-local.sh     # si eres root: su postgres -c "bash supabase/tests/run-local.sh"
-```
-
-### Seed de demo (⚠ solo local)
-Todo lleva el prefijo `[FICTICIO]`. Usuarios (contraseña `demo-anzu-2026`):
-
-| Rol | Correo |
+| Endpoint | Qué hace |
 |---|---|
-| admin | `admin@demo.anzu.test` |
-| propietario (María, 5 %) | `maria.garza@demo.anzu.test` |
-| propietario (Jorge, 4.5 %) | `jorge.salinas@demo.anzu.test` |
+| `/api/cron/diario` | **El que se programa.** Genera los cargos del mes el **día 1** (y, si ese día no corrió, cualquier otro día en que el mes siga sin cargos) y marca como **vencidos** los cargos no pagados que pasaron su día de pago + días de gracia |
+| `/api/cron/generar-cargos[?periodo=YYYY-MM]` | Solo genera cargos (por defecto, el mes actual). Útil para recuperar un mes |
+| `/api/cron/actualizar-vencidos` | Solo recalcula estados |
 
-No ejecutes `seed.sql` en producción. Fechas relativas a hoy: 3 meses de cargos, un moroso (Depto 102),
-un pago parcial vencido (Depto 201), un contrato por vencer (Casa 2) y liquidaciones de hace 2 meses
-(María pagada y congelada; Jorge en borrador).
+`?periodo=` acepta el mes actual o anteriores; uno futuro o mal formado da 400. Cada ejecución escribe una línea JSON en los logs (`evento: cron-diario…`) y responde con un resumen.
 
-### Convenciones de Storage
-`comprobantes/{unidad_id}/pagos|gastos/…`, `contratos/{unidad_id}/…`, `incidencias/{unidad_id}/…`,
-`inquilinos/{inquilino_id}/…` (solo admin). El primer segmento decide qué propietario puede leer el archivo.
+**Programarlo en Railway** (un servicio aparte, de la misma repo):
+1. En el proyecto: *New → GitHub Repo →* esta misma repo (será el servicio «cron»).
+2. *Variables:* `APP_URL` = URL pública del servicio web (con `https://`) y `CRON_SECRET` = **el mismo valor** que en el servicio web.
+3. *Settings → Deploy → Custom Start Command:* `npm run cron:diario`
+4. *Settings → Cron Schedule:* `30 6 * * *` — Railway usa **UTC**; Monterrey es UTC−6 todo el año (sin horario de verano desde 2022), así que es la 00:30 local.
+5. Prueba una vez desde tu computadora: `APP_URL=https://<tu-app> CRON_SECRET=<secreto> npm run cron:diario`. Debe imprimir `✔ diario → HTTP 200` y un resumen.
 
-### Reglas que vive la base de datos
-- Estado del cargo: `calcular_estado_cargo()` — pagado / vencido (hoy > vence + días de gracia) / parcial / pendiente.
-- `cargos` único por (contrato, periodo): la generación mensual es idempotente.
-- Una unidad solo puede tener un contrato `activo`.
-- Pagos y gastos con `liquidacion_id`, y liquidaciones `pagada`, no se editan ni se borran.
-- `actualizar_estados_cargos()` (cron) solo es ejecutable con `service_role`.
+También se puede disparar a mano desde la app: botón **«Generar cargos»** en *Cobranza* (misma función que el cron, con la sesión del admin).
 
-## App (Next.js)
+**Reglas de la generación de cargos** (`src/domain/cargos-mensuales.ts`): solo contratos `activo`; el cargo vence el *día de pago* del mes; **se genera si ese vencimiento cae dentro de la vigencia** del contrato (inicio ≤ vence ≤ fin). Sin prorrateo: la renta es siempre mensual completa; un contrato que inicia después del día de pago no genera cargo ese mes (la primera renta suele cobrarse a la firma). Un cargo puntual se ajusta o elimina desde su detalle en *Cobranza*.
 
-```bash
-cp .env.example .env.local      # llena URL y llaves de `supabase status`
-npm install
-npm run dev                     # http://localhost:3000
-npm test                        # vitest: acceso por rol, dinero/fechas es-MX
-npm run typecheck
-```
+**Recordatorios de cobranza** (`/admin/recordatorios`): lista diaria con el texto de WhatsApp ya armado. **El sistema NO envía mensajes**; la persona copia el texto o lo abre en WhatsApp (`wa.me`, con el número normalizado a 52 + 10 dígitos) y lo manda. Tipos:
+- **Aviso previo:** vence en exactamente N días (N configurable; 0 = sin aviso).
+- **Vence hoy.**
+- **Atrasados:** saldo pendiente tras el vencimiento, sin insistir a diario: al día 1, 3 y 7 de atraso y luego cada 7 días.
+Los textos son cordiales (sin amenazas ni recargos), usan el **saldo** (no el monto total si hubo pago parcial) e incluyen los datos de pago configurados. «Marcar enviado» deja constancia con la hora (y se puede deshacer).
 
-### Auth y roles
-- Login con correo y contraseña (Supabase Auth). No hay registro público: el admin crea usuarios.
-- Cada usuario de Auth necesita una fila en `profiles` (`rol` = `admin` | `propietario`; propietario además lleva `propietario_id`).
-  Un usuario **sin perfil** no entra a nada (se cierra su sesión).
-- `src/middleware.ts` refresca la sesión y aplica `src/domain/acceso.ts`: sin sesión → `/login?next=…`;
-  `/admin/*` solo admin; `/portal/*` solo propietario; `/` y `/login` llevan al inicio del rol.
-- Defensa en profundidad: los layouts vuelven a validar (`requireAdmin` / `requirePropietario`) y **RLS decide qué datos se ven**.
-- `next=` solo acepta rutas internas del área del rol (sin open-redirect).
-- Las llaves `service_role` solo se usan en servidor (`src/lib/supabase/admin.ts`, marcado `server-only`).
+**Configuración** (`/admin/configuracion`): días de gracia (0–60), aviso previo (0–30), comisión por defecto y datos de pago. Al cambiar los días de gracia se recalculan los estados de inmediato.
 
-### CRUD de admin (paso 3)
-`/admin/{propietarios,propiedades,unidades,inquilinos,contratos}`: lista, alta, edición y borrado. Validación con zod
-(`src/lib/validation/`), mensajes en español, errores por campo y conservación de lo capturado.
-- **Propietarios**: CLABE con dígito verificador, RFC, comisión (por defecto la de `configuracion`). Desde el detalle,
-  «Acceso al portal» crea el usuario de Auth + perfil con una **contraseña temporal que se muestra una sola vez**
-  (requiere `SUPABASE_SERVICE_ROLE_KEY`), la restablece o revoca el acceso. El correo de acceso sigue al del propietario.
-  Cada usuario puede cambiar su contraseña en `/cuenta`.
-- **Unidades**: `rentada` no se captura a mano; la fija el contrato activo (trigger de la migración 4).
-- **Contratos**: PDF opcional (bucket `contratos/{unidad_id}/…`); la unidad no cambia al editar. Garantía de pago (sí/no, %, tope en meses)
-  solo se captura, sin lógica. La lista marca «Vence en N d» a ≤ 60 días.
-- **Archivos**: se valida tamaño (10 MB) y la **firma real** del archivo (no la extensión); ruta con UUID y nombre saneado; enlaces firmados de 5 min.
-- Borrar algo con registros relacionados se bloquea con un mensaje claro (las FK no tienen cascada).
+## Qué hace cada pantalla
+**Admin**
+- **Resumen:** rentas del mes esperadas vs cobradas, morosos con días de atraso, contratos que vencen en 60 días (y los ya vencidos aún «activos»), unidades vacías e incidencias abiertas.
+- **Cobranza:** cargos por mes con filtros y totales; registrar un pago con comprobante (foto/PDF; no puede exceder el saldo ni ser futuro); ajustar/eliminar un cargo; generar cargos del mes.
+- **Gastos:** alta rápida pensada para el celular (cámara o galería), categoría, proveedor y «se cobra al propietario»; solo lectura una vez liquidado.
+- **Incidencias:** alta con hasta 5 fotos por envío (10 en total), prioridad y seguimiento de estado.
+- **Liquidaciones:** por mes y propietario; calcular, recalcular, marcar pagada, estado de cuenta en PDF.
+- **Recordatorios y Configuración:** ver [Automatizaciones](#automatizaciones-crons).
+- **Catálogos:** propietarios (con acceso al portal: crear/restablecer/revocar contraseña temporal), propiedades, unidades, inquilinos (aval en texto + archivo) y contratos (PDF y garantía de pago).
 
-### Operación diaria (paso 4)
-- **Dashboard** (`/admin`): rentas del mes esperadas vs cobradas (con barra de avance), morosos con días de atraso (agrupados por contrato),
-  contratos que vencen en 60 días (y los ya vencidos que siguen «activos»), unidades vacías e incidencias abiertas.
-  La lógica es pura y está probada en `src/domain/cobranza.ts`; todo en centavos enteros.
-- **Cobranza** (`/admin/cobranza`): cargos por mes (← →) con filtro por estado y totales. En el detalle del cargo se **registra el pago**
-  con comprobante (foto/PDF): no puede exceder el saldo ni ser futuro, y el estado del cargo lo recalcula la base. Se pueden quitar pagos
-  (salvo los ya liquidados).
-- **Gastos** (`/admin/gastos`): alta rápida pensada para el celular (el selector de archivo ofrece cámara o galería), categoría, proveedor y
-  «se cobra al propietario». Los gastos de una liquidación pagada quedan en solo lectura. La unidad no cambia al editar.
-- **Incidencias** (`/admin/incidencias`): alta con hasta 5 fotos por envío (10 en total), prioridad y estado
-  (abierta → en proceso → resuelta → cerrada). La fecha de resolución la pone la base. Por defecto la lista muestra las abiertas, urgentes primero.
-- Los cargos del mes se generan con el cron del paso 7; mientras tanto, el seed ya trae 3 meses.
+**Portal del propietario** (solo lectura, `/portal`): sus unidades con estado, inquilino (solo nombre), renta, fin de contrato y cobro del mes; historial de pagos por mes; gastos con comprobante; incidencias con fotos; liquidaciones **pagadas** con PDF.
 
-### Liquidación mensual (paso 5)
-`/admin/liquidaciones`: por mes (por defecto el anterior) se **genera** la liquidación de cada propietario, se revisa y se **marca pagada**.
-
+## Reglas de negocio
+**Liquidación** (`src/domain/liquidacion.ts`, base efectivo):
 ```
 neto = rentas cobradas − comisión − gastos atribuibles + saldo anterior
 ```
-- **Base efectivo:** cuenta todo pago y gasto cobrable *sin liquidar* con fecha anterior al fin del periodo. Un movimiento capturado tarde
-  no se pierde: cae en la siguiente liquidación abierta.
-- **Comisión** = % del propietario × cobrado, al centavo (mitad hacia arriba). Se guarda el % usado (snapshot).
-- **Gastos atribuibles:** solo los marcados «se cobra al propietario»; los que absorbe Anzu no aparecen.
-- **Neto negativo** (gastos > cobrado): se permite, se muestra como «Saldo a cargo del propietario», no hay pago que dispersar
-  («Cerrar liquidación») y se **arrastra** como saldo anterior a la siguiente.
-- **Orden:** no se genera ni se cierra un periodo si hay un borrador anterior abierto (evita contar dos veces y arrastrar mal).
-- **Borrador:** se puede recalcular y eliminar; si cambian los movimientos, la pantalla avisa «desactualizada».
-- **Marcar pagada** (`marcar_liquidacion_pagada`, atómico en la base): verifica que los totales sigan vigentes, estampa los pagos y gastos
-  incluidos y congela la liquidación. Después nada de eso se puede editar ni borrar.
-- **PDF** (`/api/liquidaciones/{id}/pdf`, `@react-pdf/renderer`): estado de cuenta con cobros, gastos y resumen; paginado, CLABE solo con
-  terminación; los borradores salen rotulados «BORRADOR». Lo comparten admin y portal: el acceso lo decide RLS (el propietario solo ve las pagadas).
-- Cálculo en `src/domain/liquidacion.ts` (centavos enteros, con pruebas); la identidad del neto la garantiza un CHECK de la base.
+- Entra todo pago y gasto cobrable **sin liquidar** con fecha anterior al fin del periodo (un movimiento capturado tarde cae en la siguiente liquidación abierta).
+- Comisión = % del propietario × cobrado, al centavo (mitad hacia arriba); se guarda el % usado.
+- Solo descuentan los gastos marcados «se cobra al propietario».
+- **Neto negativo:** se permite («Saldo a cargo del propietario», sin pago que dispersar) y se **arrastra** a la siguiente.
+- **Se cierra en orden:** no se genera ni cierra un periodo con un borrador anterior abierto.
+- **Marcar pagada** (`marcar_liquidacion_pagada`, atómica en la base): verifica que los totales sigan vigentes, estampa los pagos y gastos incluidos y congela la liquidación; después nada de eso se edita ni se borra. No existe «reabrir».
+- La comisión no calcula IVA.
 
-### Portal del propietario (paso 6)
-Solo lectura, móvil primero. Rutas `/portal/*`; los datos salen con la **sesión del propietario**, así que RLS decide qué ve
-(más un filtro explícito por propietario como segunda barrera).
+**Cobranza:** el estado del cargo lo calcula la base (`calcular_estado_cargo`): `pagado` (Σ pagos ≥ monto) · `vencido` (hoy > vence + días de gracia, también con pago parcial) · `parcial` · `pendiente`. Cargo único por (contrato, periodo). Un pago no puede exceder el saldo (con bloqueo de fila). Una unidad solo puede tener un contrato activo, y su estado (rentada/vacía) sigue al contrato activo.
 
-| Pantalla | Qué muestra |
-|---|---|
-| Mis unidades (`/portal`) | Unidades por propiedad con estado, inquilino (solo nombre), renta, fin de contrato (y aviso a ≤ 60 días), cobro del mes (pagado/parcial/vencido con saldo), cobrado vs esperado y última liquidación **pagada** |
-| Pagos (`/portal/pagos`) | Por mes: renta de cada unidad con su estado y los pagos recibidos (por liquidar / liquidado) |
-| Gastos (`/portal/gastos`) | Por mes: todos los gastos de sus unidades con comprobante; distingue «se descontará», «descontado en liquidación» y «lo absorbe Anzu» |
-| Incidencias (`/portal/incidencias`) | Abiertas por defecto (o todas) con prioridad, estado y fotos |
-| Liquidaciones (`/portal/liquidaciones`) | Solo las pagadas, con desglose y **PDF** descargable |
+**Dinero y fechas:** `numeric(12,2)` en la base; cálculo en centavos enteros; formato es-MX; «hoy» siempre en `America/Monterrey`.
 
-**Privacidad (decisión de diseño):** el propietario ve el *nombre* del inquilino, nunca su teléfono, correo, aval ni contrato. En Storage solo
-puede leer comprobantes de **gastos** y fotos de incidencias de sus unidades; **no** los comprobantes de pago de los inquilinos (traen datos
-bancarios) ni el PDF del contrato (migración 7, probada en SQL). Si prefieres mostrar los comprobantes de pago, es un cambio de una línea en esa política.
+## Seguridad y privacidad
+- **RLS en todas las tablas.** `anon` no accede a nada. El propietario solo lee lo suyo (propiedades → unidades → contratos → cargos → pagos, gastos, incidencias) y **solo liquidaciones pagadas**. La llave `service_role` solo se usa en servidor (crons, creación de accesos, scripts).
+- Defensa en profundidad: middleware por rol + `requireAdmin`/`requirePropietario` en los layouts + RLS + filtro explícito por propietario en el portal.
+- **El propietario ve el nombre del inquilino, nunca su teléfono, correo, aval ni contrato.** En Storage solo puede leer comprobantes de **gastos** y fotos de incidencias de sus unidades; **no** los comprobantes de pago (traen datos bancarios) ni el PDF del contrato.
+- Archivos: tamaño, firma real, nombres saneados, rutas con UUID, enlaces de 5 minutos.
+- Crons con secreto en tiempo constante; `/api/health` solo devuelve booleanos; los mensajes de error no revelan si un correo existe.
+- Contraseñas temporales: se muestran una sola vez; cada usuario las cambia en *Mi cuenta*.
 
-### Pruebas de humo (sin Supabase real)
-`scripts/smoke/` levanta un Supabase falso (Auth + mini PostgREST en memoria + Storage) y maneja la app con Playwright en vista móvil y escritorio:
-`e2e.cjs` (login y roles), `e2e-crud.cjs` (CRUD) `e2e-ops.cjs` (dashboard, cobranza, gastos, incidencias) `e2e-liquidaciones.cjs` (liquidaciones y PDF; lee el PDF con `pdftotext`) y `e2e-portal.cjs` (portal; el simulador emula RLS de propietario y verifica que no se ve lo de otro). Es un simulador: no ejerce RLS ni Postgres real (eso lo cubre `npm run test:db`).
-Requiere Playwright disponible. Tres terminales (o en segundo plano):
+## Pruebas
 ```bash
-node scripts/smoke/mock-supabase.mjs
-NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 NEXT_PUBLIC_SUPABASE_ANON_KEY=dummy npm run build && \
-NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 NEXT_PUBLIC_SUPABASE_ANON_KEY=dummy npx next start -p 3111
-node scripts/smoke/e2e.cjs /tmp       # el argumento es la carpeta de capturas
-node scripts/smoke/e2e-crud.cjs /tmp  # reinicia el mock entre corridas; define también SUPABASE_SERVICE_ROLE_KEY=cualquier-valor
-node scripts/smoke/e2e-ops.cjs /tmp
-node scripts/smoke/e2e-liquidaciones.cjs /tmp
-node scripts/smoke/e2e-portal.cjs /tmp
+npm test               # unitarias (Vitest): cálculo de liquidaciones, generación de cargos, recordatorios, validaciones, acceso, PDF…
+npm run typecheck
+npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS, triggers, cierre atómico; aplica migraciones Y el paquete único
 ```
-No sustituye probar contra Supabase real.
+**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs` y `e2e-cron.cjs`.
+Para correrlas: `npm run build`, levantar `node scripts/smoke/mock-supabase.mjs` (reiníciala entre suites) y `next start -p 3111` con `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY` de relleno y `CRON_SECRET=secreto-de-prueba-0123456789abcdef`; luego `node scripts/smoke/<suite>.cjs <carpeta-de-capturas>`.
+Son un simulador: **no** ejercen RLS ni Postgres reales (eso lo cubre `test:db`) ni sustituyen probar contra Supabase de verdad.
+
+## Preparado para después
+- **Ingesta de comprobantes** (`src/services/ingesta-comprobantes.ts`): interfaz sin conectar. Flujo previsto: foto → extraer monto/fecha/referencia → sugerir match con un cargo o gasto → **revisión humana** → registrar. Nada se registra solo. Hoy la subida es manual (Cobranza y Gastos) y `IngestaManual` cumple el contrato sin extraer nada.
+- **Garantía de pago:** el contrato guarda `garantia_pago` (sí/no), `garantia_pct` y `garantia_tope_meses`; sin lógica de negocio todavía.
+
+## Pendiente de validar
+Todo el desarrollo se hizo sin acceso a un Supabase ni a un Railway reales. Antes de operar, haz una pasada con tus cuentas:
+1. Aplicar las migraciones y crear el admin (arriba) y comprobar `/api/health`.
+2. Entrar como admin; crear un propietario y darle acceso; entrar como ese propietario y confirmar que solo ve lo suyo.
+3. Subir un comprobante y un PDF de contrato (Storage real) y abrirlos con su enlace.
+4. Crear un contrato activo, ejecutar `npm run cron:diario` y revisar que genera el cargo; registrar un pago.
+5. Generar y cerrar una liquidación y descargar el PDF.

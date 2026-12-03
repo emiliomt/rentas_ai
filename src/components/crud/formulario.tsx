@@ -7,12 +7,14 @@ import type { Campo } from "./tipos";
 
 const base = "mt-1 block w-full rounded-lg border bg-white px-3 py-3 text-base disabled:bg-stone-100 disabled:text-stone-600";
 
-export function FormularioCrud({ campos, valores = {}, accion, guardar = "Guardar", cancelarHref }: {
+export function FormularioCrud({ campos, valores = {}, accion, guardar = "Guardar", cancelarHref, prefijoId = "campo" }: {
   campos: Campo[];
   valores?: Record<string, string>;
   accion: (previo: EstadoForm, datos: FormData) => Promise<EstadoForm>;
   guardar?: string;
   cancelarHref: string;
+  /** Prefijo de los id de los campos; cámbialo si la página tiene más de un formulario. */
+  prefijoId?: string;
 }) {
   const [estado, ejecutar, pendiente] = useActionState(accion, {} as EstadoForm);
   const v = { ...valores, ...estado.valores };
@@ -25,7 +27,7 @@ export function FormularioCrud({ campos, valores = {}, accion, guardar = "Guarda
       <div key={clave} className="grid gap-4 sm:grid-cols-2">
         {campos.map((c) => {
           const error = errores[c.nombre];
-          const id = `campo-${c.nombre}`;
+          const id = `${prefijoId}-${c.nombre}`;
           const comun = {
             id, name: c.soloLectura ? undefined : c.nombre, required: c.requerido, disabled: c.soloLectura,
             "aria-invalid": error ? true : undefined, "aria-describedby": error ? `${id}-error` : undefined,
