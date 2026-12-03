@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const cfg = estadoConfig();
   const problemas: string[] = [];
-  const respuesta = { configuracion: cfg.ok, supabase: null as null | boolean, esquema: null as null | boolean, problemas, advertencias: cfg.advertencias };
+  const respuesta = { configuracion: cfg.ok, supabase: null as null | boolean, esquema: null as null | boolean, administradores: null as null | boolean, problemas, advertencias: cfg.advertencias };
 
   if (!cfg.ok) {
     problemas.push(...cfg.faltantes.map((f) => `Falta ${f}`), ...cfg.invalidas.map((i) => `Inválida ${i}`));
@@ -40,6 +40,16 @@ export async function GET() {
       respuesta.esquema = r.ok;
       if (!r.ok) problemas.push(r.status === 404 ? "Las migraciones no están aplicadas en Supabase (falta la tabla configuracion): ejecuta `supabase db push`" : `La service role no pudo leer el esquema (${r.status})`);
     } catch { respuesta.esquema = false; problemas.push("No se pudo verificar el esquema de la base de datos"); }
+  }
+
+  // ¿Existe al menos un administrador? Sin él nadie puede entrar (el seed no corre en producción).
+  if (respuesta.esquema && service) {
+    try {
+      const r = await fetch(`${base}/rest/v1/profiles?select=id&rol=eq.admin&limit=1`, { headers: cabecerasApi(service), signal: AbortSignal.timeout(5000), cache: "no-store" });
+      const filas = r.ok ? ((await r.json()) as unknown[]) : null;
+      respuesta.administradores = filas ? filas.length > 0 : null;
+      if (filas && filas.length === 0) problemas.push("No existe ningún administrador: crea tu fila en la tabla profiles (README, paso 3 de «Deploy en Railway»)");
+    } catch { /* sin dato */ }
   }
 
   const ok = problemas.length === 0;

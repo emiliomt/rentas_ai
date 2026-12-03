@@ -22,8 +22,15 @@ export async function iniciarSesion(formData: FormData) {
   // Mensaje genérico: no revelar si el correo existe.
   if (error || !data.user) redirect(`/login?error=credenciales${nextParam}`);
 
-  const { data: perfil } = await supabase.from("profiles").select("rol").eq("id", data.user.id).maybeSingle();
+  const { data: perfil, error: errPerfil } = await supabase.from("profiles").select("rol").eq("id", data.user.id).maybeSingle();
+  if (errPerfil) {
+    // No es «sin perfil»: la consulta falló (permisos, esquema sin migrar, API no expuesta…). El motivo va a los logs.
+    console.error(`[login] no se pudo leer profiles: ${errPerfil.code ?? ""} ${errPerfil.message}`);
+    await supabase.auth.signOut();
+    redirect("/login?error=perfil_error");
+  }
   if (!perfil) {
+    console.error(`[login] el usuario ${data.user.id} inició sesión en Auth pero NO tiene fila en public.profiles (ver README, paso 3)`);
     await supabase.auth.signOut();
     redirect("/login?error=sin_perfil");
   }

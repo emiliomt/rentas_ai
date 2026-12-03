@@ -12,6 +12,7 @@ const USERS = {
   "admin@demo.anzu.test": { id: "u-admin", pass: "demo-anzu-2026" },
   "maria.garza@demo.anzu.test": { id: "u-maria", pass: "demo-anzu-2026" },
   "huerfano@demo.anzu.test": { id: "u-orfan", pass: "demo-anzu-2026" },
+  "permiso@demo.anzu.test": { id: "u-permiso", pass: "demo-anzu-2026" }, // su lectura de profiles falla (como sin permisos / API no expuesta)
 };
 const db = {
   profiles: [
@@ -320,6 +321,7 @@ http.createServer((req, res) => {
 
     if (p === "/rest/v1/profiles" && req.method === "GET") { // los usuarios sin fila = huérfano
       const id = (url.searchParams.get("id") ?? "").replace("eq.", "");
+      if (id === "u-permiso") return send(res, 401, { code: "42501", message: "permission denied for table profiles" });
       const rows = id ? db.profiles.filter((x) => x.id === id) : filtrar("profiles", url.searchParams);
       const obj = (req.headers.accept ?? "").includes("vnd.pgrst.object");
       return obj ? (rows.length === 1 ? send(res, 200, rows[0]) : send(res, 406, err("PGRST116", "no rows"))) : send(res, 200, rows);

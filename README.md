@@ -44,10 +44,21 @@ Railway detecta Next.js solo: compila con `npm run build` y arranca con `npm run
 | `503` + `Inválida NEXT_PUBLIC_SUPABASE_URL` | Falta `https://` o está mal escrita |
 | `503` + `No se pudo conectar a Supabase` | URL de otro proyecto o proyecto pausado (los gratuitos se pausan por inactividad) |
 | `503` + `Las migraciones no están aplicadas` | Falta `supabase db push` |
+| `503` + `No existe ningún administrador` | Falta tu fila en `profiles` (paso 3 de arriba) |
 | `esquema: null` | No hay `SUPABASE_SERVICE_ROLE_KEY`, así que no se pudo verificar |
 
 Mientras falte configuración, **todas** las páginas muestran «Falta configurar la aplicación» (HTTP 503) con la lista de lo que falta; el detalle también queda en los *Deploy Logs* de Railway (`[config] La app no puede arrancar…`).
 `/api/health` solo devuelve booleanos, nunca valores de variables. Una vez estable, puedes ponerlo como *Healthcheck Path* en Railway → *Settings*.
+
+**Si al iniciar sesión dice «Tu usuario aún no tiene acceso»:** el correo y la contraseña son correctos, pero ese usuario no tiene fila en `public.profiles`
+(crearlo en *Authentication → Users* no la crea). En *SQL Editor* revisa cuál es tu caso:
+```sql
+select u.email, p.rol from auth.users u left join public.profiles p on p.id = u.id order by u.created_at desc;
+```
+- `rol` vacío (null) → te falta el perfil: ejecuta el `insert … select id, 'admin', …` del paso 3 con tu correo exacto.
+- Error `relation "public.profiles" does not exist` → no se aplicó el SQL de las migraciones (paso 1).
+
+Si en su lugar dice **«No pudimos verificar tu acceso por un problema del sistema»**, la app no pudo *leer* `profiles` (permisos o esquema): el motivo exacto queda en los *Deploy Logs* de Railway (`[login] no se pudo leer profiles: …`).
 
 **Si al abrir la app ves «Internal Server Error» (500):** en versiones anteriores a este cambio era la causa más común (variables ausentes). Revisa *Deploy Logs* y `/api/health`.
 

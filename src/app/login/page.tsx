@@ -7,6 +7,7 @@ const MENSAJES: Record<string, string> = {
   credenciales: "Correo o contraseña incorrectos.",
   datos: "Revisa el correo y la contraseña.",
   sin_perfil: "Tu usuario aún no tiene acceso. Contacta a Anzu.",
+  perfil_error: "No pudimos verificar tu acceso por un problema del sistema. Intenta de nuevo; si sigue igual, avisa a Anzu.",
 };
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string; next?: string }> }) {

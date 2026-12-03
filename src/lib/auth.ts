@@ -17,11 +17,12 @@ export const getSesion = cache(async (): Promise<Sesion | null> => {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return null;
-  const { data: perfil } = await supabase
+  const { data: perfil, error } = await supabase
     .from("profiles")
     .select("rol, propietario_id, nombre")
     .eq("id", user.id)
     .maybeSingle();
+  if (error) console.error(`[auth] no se pudo leer profiles: ${error.code ?? ""} ${error.message}`);
   if (!perfil) return null;
   return {
     userId: user.id,

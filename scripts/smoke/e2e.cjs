@@ -61,6 +61,8 @@ const post = (t, body) => fetch(`${M}/rest/v1/${t}`, { method: "POST", headers: 
   await login(page, "huerfano@demo.anzu.test", "demo-anzu-2026");
   check("usuario sin perfil → sin acceso", await vis(page.getByText("aún no tiene acceso")), page.url());
   await page.goto(B + "/admin"); check("sin perfil no entra a /admin", new URL(page.url()).pathname === "/login");
+  await login(page, "permiso@demo.anzu.test", "demo-anzu-2026");
+  check("error al LEER el perfil ≠ «sin perfil»: mensaje distinto", (await vis(page.getByText(/problema del sistema/))) && !(await page.getByText("aún no tiene acceso").count()));
   await ctx.close();
 
   // --- Escritorio

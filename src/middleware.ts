@@ -41,9 +41,19 @@ export async function middleware(request: NextRequest) {
 
   let rol: Rol | null = null;
   if (user) {
-    const { data: perfil } = await supabase.from("profiles").select("rol").eq("id", user.id).maybeSingle();
+    const { data: perfil, error: errPerfil } = await supabase.from("profiles").select("rol").eq("id", user.id).maybeSingle();
+    if (errPerfil) {
+      // La consulta falló (no es «sin perfil»): no se cierra la sesión por un fallo que puede ser pasajero.
+      console.error(`[middleware] no se pudo leer profiles: ${errPerfil.code ?? ""} ${errPerfil.message}`);
+      if (pathname === "/login") return response; // evita redirigir en bucle
+      const url = request.nextUrl.clone();
+      url.pathname = "/login";
+      url.search = "?error=perfil_error";
+      return NextResponse.redirect(url);
+    }
     rol = (perfil?.rol as Rol | undefined) ?? null;
     if (!rol) {
+      console.error(`[middleware] el usuario ${user.id} no tiene fila en public.profiles`);
       // Usuario de Auth sin perfil: no tiene acceso a nada. Cierra sesión y avisa.
       await supabase.auth.signOut();
       const url = request.nextUrl.clone();
