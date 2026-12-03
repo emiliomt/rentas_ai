@@ -1,7 +1,7 @@
 import { FormularioCrud } from "@/components/crud/formulario";
 import type { Campo } from "@/components/crud/tipos";
 import { Encabezado } from "@/components/crud/ui";
-import { valoresDeFila } from "@/lib/crud";
+import { esErrorDeEsquema, MENSAJE_ESQUEMA, valoresDeFila } from "@/lib/crud";
 import { createClient } from "@/lib/supabase/server";
 import { guardarConfiguracion } from "./actions";
 
@@ -22,12 +22,12 @@ const CLAVES = ["dias_gracia", "dias_aviso_previo", "comision_default_pct", "dat
 
 export default async function ConfiguracionPage() {
   const supabase = await createClient();
-  const { data, error } = await supabase.from("configuracion").select("*").eq("id", 1).maybeSingle();
+  const { data, error } = await supabase.from("configuracion").select(CLAVES.join(", ")).eq("id", 1).maybeSingle();
   return (
     <div className="max-w-2xl">
       <Encabezado titulo="Configuración" />
-      {error || !data ? <p role="alert" className="text-sm text-red-700">No se pudo cargar la configuración. ¿Se aplicaron las migraciones?</p> : (
-        <FormularioCrud campos={CAMPOS} valores={valoresDeFila(data, CLAVES)} accion={guardarConfiguracion} cancelarHref="/admin" />
+      {error || !data ? <p role="alert" className="text-sm text-red-700">{error && esErrorDeEsquema(error) ? MENSAJE_ESQUEMA : "No se pudo cargar la configuración. ¿Se aplicaron las migraciones?"}</p> : (
+        <FormularioCrud campos={CAMPOS} valores={valoresDeFila(data as unknown as Record<string, unknown>, CLAVES)} accion={guardarConfiguracion} cancelarHref="/admin" />
       )}
     </div>
   );

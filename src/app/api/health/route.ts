@@ -3,6 +3,12 @@ import { cabecerasApi, estadoConfig } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 
+/** Un objeto por migración reciente: si falta, la base está desactualizada. Se consulta con limit=0 (sin leer datos). */
+const CENTINELAS = [
+  { migracion: "20260101000006_liquidaciones", ruta: "v_pagos_liquidables?select=pago_id&limit=0" },
+  { migracion: "20260101000009_datos_pago", ruta: "configuracion?select=datos_pago&limit=0" },
+];
+
 /**
  * Diagnóstico de despliegue (público, sin sesión). Solo devuelve booleanos: nunca valores de variables.
  * Úsalo como Healthcheck Path en Railway y para entender por qué «abre con error».
@@ -40,6 +46,19 @@ export async function GET() {
       respuesta.esquema = r.ok;
       if (!r.ok) problemas.push(r.status === 404 ? "Las migraciones no están aplicadas en Supabase (falta la tabla configuracion): ejecuta `supabase db push`" : `La service role no pudo leer el esquema (${r.status})`);
     } catch { respuesta.esquema = false; problemas.push("No se pudo verificar el esquema de la base de datos"); }
+  }
+
+  // ¿Están aplicadas las migraciones recientes?
+  if (respuesta.esquema && service) {
+    for (const c of CENTINELAS) {
+      try {
+        const r = await fetch(`${base}/rest/v1/${c.ruta}`, { headers: cabecerasApi(service), signal: AbortSignal.timeout(5000), cache: "no-store" });
+        if (!r.ok) {
+          respuesta.esquema = false;
+          problemas.push(`Falta aplicar la migración ${c.migracion} (README: «Actualizar la base de datos»)`);
+        }
+      } catch { /* sin dato */ }
+    }
   }
 
   // ¿Existe al menos un administrador? Sin él nadie puede entrar (el seed no corre en producción).

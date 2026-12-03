@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { passwordSchema } from "./password";
 import { clabeValida } from "@/lib/clabe";
 import { detectarTipo, nombreSeguro } from "@/lib/archivos-puro";
-import { estadoDesdeZod, mensajeDeDb, planoDeForm } from "@/lib/crud";
+import { esErrorDeEsquema, estadoDesdeZod, mensajeDeDb, planoDeForm } from "@/lib/crud";
 import {
   contratoCrearSchema, contratoEditarSchema, inquilinoSchema, propiedadSchema, propietarioSchema, unidadSchema,
 } from "./entidades";
@@ -106,6 +106,17 @@ describe("crud helpers", () => {
     expect(e.errores?.nombre).toBe("Ingresa el nombre");
     expect(e.errores?.email).toBe("Correo inválido");
     expect(e.valores?.comision_pct).toBe("5");
+  });
+  it("un error de esquema (migración faltante) dice qué hacer, no «error inesperado»", () => {
+    for (const code of ["PGRST204", "PGRST205", "PGRST202", "42703", "42P01", "42883"]) {
+      const m = mensajeDeDb({ code, message: "Could not find the 'datos_pago' column of 'configuracion' in the schema cache" }, "guardar");
+      expect(m, code).toContain("migración");
+      expect(m, code).toContain("/api/health");
+      expect(esErrorDeEsquema({ code })).toBe(true);
+    }
+    expect(esErrorDeEsquema({ code: "23505" })).toBe(false);
+    expect(esErrorDeEsquema({})).toBe(false);
+    expect(mensajeDeDb({ code: "XX000", message: "x" }, "guardar")).toContain("error inesperado");
   });
   it("traduce errores de Postgres", () => {
     expect(mensajeDeDb({ code: "23505", message: 'duplicate key value violates unique constraint "contratos_unidad_activo_uniq"' }, "guardar"))

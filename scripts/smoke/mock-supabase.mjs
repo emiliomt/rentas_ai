@@ -221,6 +221,10 @@ function rest(req, res, url, raw) {
     const e = marcarPagada(JSON.parse(raw || "{}"), "u-admin"); return e ? send(res, 400, e) : send(res, 200, null);
   }
   const propId = propietarioDe(req);
+  // MOCK_SIN_MIGRACION_9=1 simula una base a la que le falta la columna configuracion.datos_pago (PostgREST: PGRST204).
+  if (process.env.MOCK_SIN_MIGRACION_9 === "1" && tabla === "configuracion" && ((url.searchParams.get("select") ?? "").includes("datos_pago") || raw.includes("datos_pago"))) {
+    return send(res, 400, err("PGRST204", "Could not find the 'datos_pago' column of 'configuracion' in the schema cache"));
+  }
   if (tabla in VISTAS) {
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, err("42809", "cannot modify a view"));
     let base = VISTAS[tabla]();

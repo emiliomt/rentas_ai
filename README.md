@@ -89,6 +89,12 @@ Las llaves nuevas (`sb_…`) y las clásicas (JWT) funcionan por igual.
 - **Proyecto en la nube, sin CLI:** pega **todo** [`supabase/aplicar-en-sql-editor.sql`](supabase/aplicar-en-sql-editor.sql) en *Supabase → SQL Editor* y ejecútalo **una sola vez** en un proyecto vacío. Va en una transacción: si algo falla, no se aplica nada. Se regenera con `npm run db:bundle` (una prueba falla si se desactualiza).
 - **Nunca ejecutes `seed.sql` en producción**: crea usuarios con contraseña conocida.
 
+**Actualizar la base de datos cuando salgan migraciones nuevas.** El archivo `aplicar-en-sql-editor.sql` es solo para un proyecto **vacío**; si ya lo aplicaste y después se agrega una migración, **no lo vuelvas a pegar** (falla con «already exists» y no cambia nada). Aplica únicamente el archivo nuevo:
+- *SQL Editor:* abre `supabase/migrations/<la-nueva>.sql`, pega su contenido y ejecútalo.
+- *CLI:* `supabase db push` aplica solo las que faltan.
+Cómo saber cuáles te faltan: abre `/api/health` (con `SUPABASE_SERVICE_ROLE_KEY`): dice «Falta aplicar la migración …». Si una pantalla muestra «A la base de datos le falta aplicar una migración reciente», es lo mismo.
+Si tras aplicar una migración la app sigue sin verla, ejecuta `notify pgrst, 'reload schema';` en el SQL Editor.
+
 **Storage** (buckets privados; el primer segmento de la ruta decide quién puede leer):
 `comprobantes/{unidad_id}/pagos|gastos/…` · `contratos/{unidad_id}/…` · `incidencias/{unidad_id}/…` · `inquilinos/{inquilino_id}/…` (solo admin).
 Tamaño máximo 10 MB; se valida la **firma real** del archivo (no la extensión) y se sirven con enlaces firmados de 5 minutos.
@@ -122,6 +128,7 @@ Railway detecta Next.js solo: compila con `npm run build` y arranca con `npm run
 | `503` + `Inválida NEXT_PUBLIC_SUPABASE_URL` | Falta `https://` o está mal escrita |
 | `503` + `No se pudo conectar a Supabase` | URL de otro proyecto o proyecto pausado (los gratuitos se pausan por inactividad) |
 | `503` + `Las migraciones no están aplicadas` | Falta aplicar el SQL |
+| `503` + `Falta aplicar la migración …` | Tu base no tiene una migración reciente: aplica ese archivo (ver «Actualizar la base de datos») |
 | `503` + `No existe ningún administrador` | Falta tu fila en `profiles` (paso 3) |
 | `esquema: null` | No hay `SUPABASE_SERVICE_ROLE_KEY`: no se pudo verificar |
 
@@ -211,7 +218,7 @@ npm test               # unitarias (Vitest): cálculo de liquidaciones, generaci
 npm run typecheck
 npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS, triggers, cierre atómico; aplica migraciones Y el paquete único
 ```
-**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs` y `e2e-cron.cjs`.
+**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
 Para correrlas: `npm run build`, levantar `node scripts/smoke/mock-supabase.mjs` (reiníciala entre suites) y `next start -p 3111` con `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY` de relleno y `CRON_SECRET=secreto-de-prueba-0123456789abcdef`; luego `node scripts/smoke/<suite>.cjs <carpeta-de-capturas>`.
 Son un simulador: **no** ejercen RLS ni Postgres reales (eso lo cubre `test:db`) ni sustituyen probar contra Supabase de verdad.
 

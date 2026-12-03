@@ -27,6 +27,16 @@ export function estadoDesdeZod(error: ZodError, fd: FormData): EstadoForm {
 
 type ErrorDb = { code?: string; message?: string };
 
+/**
+ * ¿El error significa que a la base le falta una migración (tabla, vista, columna o función inexistente)?
+ * PGRST204/205/202 = PostgREST no encuentra la columna/relación/función; 42703/42P01/42883 = errores de Postgres equivalentes.
+ */
+export const esErrorDeEsquema = (error: ErrorDb): boolean =>
+  ["PGRST200", "PGRST202", "PGRST204", "PGRST205", "42703", "42P01", "42883"].includes(error.code ?? "");
+
+export const MENSAJE_ESQUEMA =
+  "A la base de datos le falta aplicar una migración reciente. Revisa /api/health y el README («Actualizar la base de datos»).";
+
 const UNICOS: Record<string, string> = {
   unidades_propiedad_id_identificador_key: "Ya existe una unidad con ese identificador en esa propiedad.",
   contratos_unidad_activo_uniq: "Esa unidad ya tiene un contrato activo. Termínalo o cancélalo primero.",
@@ -36,6 +46,10 @@ const UNICOS: Record<string, string> = {
 /** Traduce errores de Postgres/PostgREST a mensajes para el operador. */
 export function mensajeDeDb(error: ErrorDb, contexto: "guardar" | "eliminar"): string {
   const msg = error.message ?? "";
+  if (esErrorDeEsquema(error)) {
+    console.error("[db] esquema desactualizado:", error.code, msg);
+    return MENSAJE_ESQUEMA;
+  }
   if (error.code === "23505") {
     const restriccion = Object.keys(UNICOS).find((k) => msg.includes(k));
     return restriccion ? (UNICOS[restriccion] as string) : "Ya existe un registro con esos datos.";
