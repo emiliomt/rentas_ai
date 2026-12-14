@@ -39,9 +39,9 @@ const enviar = (page, t) => page.getByRole("button", { name: t, exact: true }).c
   const iO = await post("inquilinos", { nombre: "Inquilino Ajeno" });
   const mk = (u, i, renta, fin) => post("contratos", { unidad_id: u.id, inquilino_id: i.id, renta_mensual: renta, deposito: renta, dia_pago: 5, fecha_inicio: suma(m1, -200), fecha_fin: fin, estado: "activo" });
   const cA = await mk(uM1, iA, 8000, suma(hoy, 200)), cB = await mk(uM2, iB, 6000, suma(hoy, 30)), cO = await mk(uO1, iO, 99999, suma(hoy, 200));
-  const cargo = (c, per, monto, dia) => post("cargos", { contrato_id: c.id, periodo: per, monto, vence: suma(per, dia - 1) });
+  const cargo = (c, per, monto, dia) => post("cargos", { contrato_id: c.id, periodo: per, monto, vence: per === m0 ? suma(hoy, 5) : suma(per, dia - 1) });
   const kA1 = await cargo(cA, m1, 8000, 5), kA0 = await cargo(cA, m0, 8000, 5), kB1 = await cargo(cB, m1, 6000, 5), kB0 = await cargo(cB, m0, 6000, 5), kO = await cargo(cO, m0, 99999, 5);
-  const pago = (k, monto, fecha) => post("pagos", { cargo_id: k.id, monto, fecha, metodo: "transferencia", comprobante_path: `${k.id}-secreto.png` });
+  const pago = (k, monto, fecha) => post("pagos", { cargo_id: k.id, monto, fecha, metodo: "spei", comprobante_path: `${k.id}-secreto.png` });
   await pago(kA1, 8000, suma(m1, 4)); await pago(kA0, 8000, hoy); await pago(kB0, 2000, hoy); await pago(kO, 99999, hoy);
   const gasto = (u, concepto, monto, fecha, cobrar, path) => post("gastos", { unidad_id: u.id, concepto, categoria: "mantenimiento", monto, fecha, cobrar_a_propietario: cobrar, proveedor: "Proveedor Demo", comprobante_path: path ?? null });
   await gasto(uM1, "Reparación de boiler", 1850.5, hoy, true, `${uM1.id}/gastos/boiler.png`);

@@ -15,7 +15,7 @@ export async function POST(req: Request) {
   if (pedido === "invalido") return respuestaPeriodoInvalido();
   const c = clienteCron();
   if ("error" in c) return c.error;
-  const r = await generarCargos(c.admin, pedido ?? primerDiaMes(hoyMx()));
+  const r = await generarCargos(c.admin, pedido ?? primerDiaMes(hoyMx()), "cron-generar-cargos");
   console.log(JSON.stringify({ evento: "cron-generar-cargos", ...r }));
   return NextResponse.json(r, { status: r.ok ? 200 : 500, headers: { "cache-control": "no-store" } });
 }

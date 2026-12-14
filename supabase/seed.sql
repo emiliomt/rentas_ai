@@ -2,6 +2,7 @@
 -- Anzu Rentas · SEED DE DEMOSTRACIÓN — TODOS LOS DATOS SON FICTICIOS
 -- Nombres con prefijo "[FICTICIO]", correos @demo.anzu.test, RFC genérico y CLABE con banco inexistente (000).
 -- SOLO PARA DESARROLLO LOCAL. NO ejecutar en producción (crea usuarios con contraseña conocida).
+-- 3 propietarios, 4 propiedades, 8 unidades (Casa B de Saltillo queda libre: pasará a «en colocación» en la Fase 5).
 -- Fechas relativas a hoy: siempre hay historial de 3 meses, un moroso y un contrato por vencer.
 -- =============================================================================
 
@@ -20,7 +21,8 @@ select '00000000-0000-0000-0000-000000000000', u.id, 'authenticated', 'authentic
   from (values
     ('f0000000-0000-4000-8000-000000000001'::uuid, 'admin@demo.anzu.test'),
     ('f0000000-0000-4000-8000-000000000002'::uuid, 'maria.garza@demo.anzu.test'),
-    ('f0000000-0000-4000-8000-000000000003'::uuid, 'jorge.salinas@demo.anzu.test')
+    ('f0000000-0000-4000-8000-000000000003'::uuid, 'jorge.salinas@demo.anzu.test'),
+    ('f0000000-0000-4000-8000-000000000004'::uuid, 'laura.cantu@demo.anzu.test')
   ) as u(id, email);
 
 insert into auth.identities (id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
@@ -35,29 +37,33 @@ insert into public.propietarios (id, nombre, email, telefono, rfc, clabe, comisi
   ('a1000000-0000-4000-8000-000000000001', '[FICTICIO] María Elena Garza Treviño', 'maria.garza@demo.anzu.test',
    '8100000001', 'XAXX010101000', '000000000000000013', 5.00),
   ('a1000000-0000-4000-8000-000000000002', '[FICTICIO] Jorge Alberto Salinas Cantú', 'jorge.salinas@demo.anzu.test',
-   '8100000002', null, '000000000000000026', 4.50);
+   '8100000002', null, '000000000000000026', 4.50),
+  ('a1000000-0000-4000-8000-000000000003', '[FICTICIO] Laura Cantú Villarreal', 'laura.cantu@demo.anzu.test',
+   '8100000003', null, '000000000000000039', 5.00);
 
 insert into public.profiles (id, rol, propietario_id, nombre) values
   ('f0000000-0000-4000-8000-000000000001', 'admin',       null,                                   '[FICTICIO] Operador Anzu'),
   ('f0000000-0000-4000-8000-000000000002', 'propietario', 'a1000000-0000-4000-8000-000000000001', '[FICTICIO] María Elena Garza Treviño'),
-  ('f0000000-0000-4000-8000-000000000003', 'propietario', 'a1000000-0000-4000-8000-000000000002', '[FICTICIO] Jorge Alberto Salinas Cantú');
+  ('f0000000-0000-4000-8000-000000000003', 'propietario', 'a1000000-0000-4000-8000-000000000002', '[FICTICIO] Jorge Alberto Salinas Cantú'),
+  ('f0000000-0000-4000-8000-000000000004', 'propietario', 'a1000000-0000-4000-8000-000000000003', '[FICTICIO] Laura Cantú Villarreal');
 
--- ---------- Propiedades (3) ----------
+-- ---------- Propiedades (4) ----------
 insert into public.propiedades (id, nombre, direccion, ciudad, propietario_id) values
   ('b1000000-0000-4000-8000-000000000001', '[FICTICIO] Colotlán',     '[FICTICIO] Calle Ejemplo 100, Col. Demo', 'Colotlán, Jalisco',        'a1000000-0000-4000-8000-000000000001'),
   ('b1000000-0000-4000-8000-000000000002', '[FICTICIO] Torre MTY',    '[FICTICIO] Av. Ficticia 2000, Col. Demo', 'Monterrey, Nuevo León',    'a1000000-0000-4000-8000-000000000002'),
-  ('b1000000-0000-4000-8000-000000000003', '[FICTICIO] Casa Cumbres', '[FICTICIO] Cerrada Demo 45, Cumbres',     'Monterrey, Nuevo León',    'a1000000-0000-4000-8000-000000000001');
+  ('b1000000-0000-4000-8000-000000000003', '[FICTICIO] Casa Cumbres', '[FICTICIO] Cerrada Demo 45, Cumbres',     'Monterrey, Nuevo León',    'a1000000-0000-4000-8000-000000000001'),
+  ('b1000000-0000-4000-8000-000000000004', '[FICTICIO] Casa Saltillo', '[FICTICIO] Calle Ejemplo 300, Col. Demo',  'Saltillo, Coahuila',        'a1000000-0000-4000-8000-000000000003');
 
 -- ---------- Unidades (8) ----------
 insert into public.unidades (id, propiedad_id, identificador, estado) values
   ('c1000000-0000-4000-8000-000000000001', 'b1000000-0000-4000-8000-000000000001', 'Casa 1',       'rentada'),
   ('c1000000-0000-4000-8000-000000000002', 'b1000000-0000-4000-8000-000000000001', 'Casa 2',       'rentada'),
-  ('c1000000-0000-4000-8000-000000000003', 'b1000000-0000-4000-8000-000000000001', 'Casa 3',       'vacia'),
+  ('c1000000-0000-4000-8000-000000000003', 'b1000000-0000-4000-8000-000000000001', 'Casa 3',       'mantenimiento'),
   ('c1000000-0000-4000-8000-000000000004', 'b1000000-0000-4000-8000-000000000003', 'Casa única',   'rentada'),
   ('c1000000-0000-4000-8000-000000000005', 'b1000000-0000-4000-8000-000000000002', 'Depto 101',    'rentada'),
   ('c1000000-0000-4000-8000-000000000006', 'b1000000-0000-4000-8000-000000000002', 'Depto 102',    'rentada'),
-  ('c1000000-0000-4000-8000-000000000007', 'b1000000-0000-4000-8000-000000000002', 'Depto 201',    'rentada'),
-  ('c1000000-0000-4000-8000-000000000008', 'b1000000-0000-4000-8000-000000000002', 'Depto 202',    'mantenimiento');
+  ('c1000000-0000-4000-8000-000000000007', 'b1000000-0000-4000-8000-000000000004', 'Casa A',       'rentada'),
+  ('c1000000-0000-4000-8000-000000000008', 'b1000000-0000-4000-8000-000000000004', 'Casa B',       'vacia');
 
 -- ---------- Inquilinos ----------
 insert into public.inquilinos (id, nombre, telefono, email, aval_texto) values
@@ -67,6 +73,16 @@ insert into public.inquilinos (id, nombre, telefono, email, aval_texto) values
   ('d1000000-0000-4000-8000-000000000004', '[FICTICIO] Daniela Ortega',      '8100001004', 'daniela.ortega@demo.anzu.test','[FICTICIO] Póliza jurídica demo #0002'),
   ('d1000000-0000-4000-8000-000000000005', '[FICTICIO] Roberto Cavazos',     '8100001005', 'roberto.cavazos@demo.anzu.test','[FICTICIO] Aval: Marta Cavazos, inmueble demo'),
   ('d1000000-0000-4000-8000-000000000006', '[FICTICIO] Sofía Hinojosa',      '8100001006', 'sofia.hinojosa@demo.anzu.test','[FICTICIO] Póliza jurídica demo #0003');
+
+-- Datos para evaluar inquilinos (todos ficticios)
+update public.inquilinos set ingreso_mensual_declarado = 28000, ingreso_verificado = true, empleador = '[FICTICIO] Manufacturas Demo SA',
+       antiguedad_meses = 48, buro_resultado = 'sin_atrasos',
+       referencias = '[{"nombre":"[FICTICIO] Pedro Ramos","telefono":"8100009001","relacion":"Familiar"},{"nombre":"[FICTICIO] Lucía Pérez","telefono":"8100009002","relacion":"Laboral"}]'::jsonb
+ where id = 'd1000000-0000-4000-8000-000000000001';
+update public.inquilinos set ingreso_mensual_declarado = 19000, empleador = '[FICTICIO] Comercializadora Demo', antiguedad_meses = 14, buro_resultado = 'atrasos_leves'
+ where id = 'd1000000-0000-4000-8000-000000000002';
+update public.inquilinos set ingreso_mensual_declarado = 65000, ingreso_verificado = true, empleador = '[FICTICIO] Despacho Demo', antiguedad_meses = 96, buro_resultado = 'sin_historial'
+ where id = 'd1000000-0000-4000-8000-000000000006';
 
 -- ---------- Contratos activos (6). Inician hace 5 meses; el de Casa 2 vence en ~35 días. ----------
 insert into public.contratos (id, unidad_id, inquilino_id, renta_mensual, deposito, dia_pago,
@@ -95,14 +111,14 @@ select c.id, p::date, c.renta_mensual, p::date + (c.dia_pago - 1)
 -- Hace 2 meses: todos pagaron completo.
 insert into public.pagos (cargo_id, monto, fecha, metodo, registrado_por)
 select ca.id, ca.monto, ca.vence,
-       case when co.dia_pago % 2 = 0 then 'efectivo' else 'transferencia' end::public.metodo_pago,
+       case when co.dia_pago % 2 = 0 then 'efectivo' else 'spei' end::public.metodo_pago,
        'f0000000-0000-4000-8000-000000000001'
   from public.cargos ca join public.contratos co on co.id = ca.contrato_id
  where ca.periodo = (select m2 from _m);
 
 -- Mes pasado: todos completo excepto Depto 102 (moroso, sin pago) y Depto 201 (pago parcial, también vencido).
 insert into public.pagos (cargo_id, monto, fecha, metodo, registrado_por)
-select ca.id, ca.monto, ca.vence, 'transferencia', 'f0000000-0000-4000-8000-000000000001'
+select ca.id, ca.monto, ca.vence, 'spei', 'f0000000-0000-4000-8000-000000000001'
   from public.cargos ca
  where ca.periodo = (select m1 from _m)
    and ca.contrato_id not in ('e1000000-0000-4000-8000-000000000005', 'e1000000-0000-4000-8000-000000000006');
@@ -115,7 +131,7 @@ select ca.id, ca.monto * 0.5, ca.vence + 2, 'deposito', 'f0000000-0000-4000-8000
 
 -- Este mes: Casa 1, Casa única y Depto 101 pagaron; Casa 2 pagó parcial; el resto pendiente.
 insert into public.pagos (cargo_id, monto, fecha, metodo, registrado_por)
-select ca.id, ca.monto, least(ca.vence, current_date), 'transferencia', 'f0000000-0000-4000-8000-000000000001'
+select ca.id, ca.monto, least(ca.vence, current_date), 'spei', 'f0000000-0000-4000-8000-000000000001'
   from public.cargos ca
  where ca.periodo = (select m0 from _m)
    and ca.contrato_id in ('e1000000-0000-4000-8000-000000000001',
@@ -141,11 +157,11 @@ insert into public.gastos (unidad_id, concepto, categoria, monto, fecha, proveed
 -- ---------- Incidencias (3) ----------
 insert into public.incidencias (unidad_id, descripcion, prioridad, estado, fecha, resuelta_en) values
   ('c1000000-0000-4000-8000-000000000005', '[FICTICIO] Gotera en baño principal',                'alta',  'abierta',    current_date - 3,  null),
-  ('c1000000-0000-4000-8000-000000000008', '[FICTICIO] Fuga en cocina; unidad en reparación',    'media', 'en_proceso', current_date - 10, null),
+  ('c1000000-0000-4000-8000-000000000008', '[FICTICIO] Pintura pendiente antes de colocar',      'media', 'en_proceso', current_date - 10, null),
   ('c1000000-0000-4000-8000-000000000001', '[FICTICIO] Foco fundido en pasillo',                 'baja',  'resuelta',   current_date - 20, current_date - 18);
 
 -- ---------- Liquidaciones de hace 2 meses ----------
--- María (P1): pagada y congelada. Jorge (P2): borrador (el propietario no la ve en el portal).
+-- María (P1): pagada y congelada. Jorge (P2) y Laura (P3): borrador (el propietario no la ve en el portal).
 do $$
 declare
   r record; v_m2 date; v_fin date; v_cobrado numeric; v_gastos numeric; v_comision numeric;
@@ -196,5 +212,21 @@ begin
     end if;
   end loop;
 end $$;
+
+-- ---------- Registro de acciones de ejemplo (action_log) ----------
+-- Normalmente lo escriben las funciones (generate_charges, register_payment…). Aquí, unas filas de muestra.
+select public.log_action('charges_generated', 'agent', 'system:cron', null, null, 5, null,
+       jsonb_build_object('periodo', (select m0 from _m), 'creados', 6, 'ya_existian', 0, 'omitidos', 0));
+select public.log_action('payment_registered', 'human', 'f0000000-0000-4000-8000-000000000001',
+       'c1000000-0000-4000-8000-000000000001', 'e1000000-0000-4000-8000-000000000001', 3, null,
+       jsonb_build_object('monto', 8500, 'metodo', 'spei', 'con_comprobante', true));
+select public.log_action('incident_created', 'agent', 'agent:n8n-mantenimiento',
+       'c1000000-0000-4000-8000-000000000005', null, 2, null,
+       jsonb_build_object('prioridad', 'alta', 'fotos', 2));
+select public.log_action('expense_registered', 'human', 'f0000000-0000-4000-8000-000000000001',
+       'c1000000-0000-4000-8000-000000000001', null, 4, null,
+       jsonb_build_object('monto', 1850, 'categoria', 'mantenimiento', 'cobrar_a_propietario', true));
+select public.log_action('settlement_paid', 'human', 'f0000000-0000-4000-8000-000000000001', null, null, 6, null,
+       jsonb_build_object('propietario', 'a1000000-0000-4000-8000-000000000001', 'nota', 'ejemplo de la semilla'));
 
 drop table _m;

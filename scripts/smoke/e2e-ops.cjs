@@ -40,9 +40,9 @@ const sinNativa = (page) => page.evaluate(() => document.querySelectorAll("form"
   const i2 = await post("inquilinos", { nombre: "Beto Puntual" });
   const c1 = await post("contratos", { unidad_id: u1.id, inquilino_id: i1.id, renta_mensual: 8000, deposito: 8000, dia_pago: 5, fecha_inicio: suma(hoy, -300), fecha_fin: suma(hoy, -5), estado: "activo" });
   const c2 = await post("contratos", { unidad_id: u2.id, inquilino_id: i2.id, renta_mensual: 6000, deposito: 6000, dia_pago: 10, fecha_inicio: suma(hoy, -300), fecha_fin: suma(hoy, 30), estado: "activo" });
-  const cg1m0 = await post("cargos", { contrato_id: c1.id, periodo: m0, monto: 8000, vence: suma(m0, 4) });
+  const cg1m0 = await post("cargos", { contrato_id: c1.id, periodo: m0, monto: 8000, vence: suma(hoy, 5) });
   await post("cargos", { contrato_id: c1.id, periodo: m1, monto: 8000, vence: suma(m1, 4) });
-  await post("cargos", { contrato_id: c2.id, periodo: m0, monto: 6000, vence: suma(m0, 9) });
+  await post("cargos", { contrato_id: c2.id, periodo: m0, monto: 6000, vence: suma(hoy, 9) });
   const base = await estado();
   ok("datos de partida: Casa 3 vacía y las otras rentadas", base.db.unidades.filter((u) => u.estado === "vacia").length === 1);
   ok("cargo del mes pasado sin pagar quedó vencido", base.db.cargos.some((c) => c.periodo === m1 && c.estado === "vencido"));
@@ -178,6 +178,13 @@ const sinNativa = (page) => page.evaluate(() => document.querySelectorAll("form"
   const p3 = await o.newPage(); await login(p3, "maria.garza@demo.anzu.test", "demo-anzu-2026");
   for (const r of ["/admin/cobranza", "/admin/gastos/nuevo", "/admin/incidencias"]) { await p3.goto(B + r); ok(`propietario no entra a ${r}`, new URL(p3.url()).pathname === "/portal"); }
 
+  // ---------- Fase 1: registro de acciones y escritura solo por funciones ----------
+  const fin = await estado();
+  const tipos = new Set(fin.db.action_log.map((a) => a.action_type));
+  ok("action_log: pago, gasto e incidencia registrados", ["payment_registered", "payment_deleted", "expense_registered", "incident_created"].every((t) => tipos.has(t)));
+  ok("action_log: actor humano con minutos", fin.db.action_log.filter((a) => a.action_type === "payment_registered").every((a) => a.actor_type === "human" && a.minutes > 0));
+  const dir = await fetch(M + "/rest/v1/pagos", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + "x.eyJzdWIiOiJ4In0.y" }, body: "{}" });
+  ok("escritura directa en pagos rechazada (403)", dir.status === 403);
   await browser.close();
   console.log(fails ? `\n${fails} FALLAS` : "\nTODO OK"); process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

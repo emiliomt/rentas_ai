@@ -10,7 +10,7 @@ import { EstadoCuentaPdf } from "./estado-cuenta";
 const base = (): EstadoCuenta => ({
   liquidacion: { id: "l1", propietario_id: "p1", periodo: "2026-11-01", rentas_cobradas: 30500, comision_pct: 5, comision: 1525, gastos: 6050, saldo_anterior: 0, neto: 22925, estado: "pagada", fecha_pago: "2026-12-01" },
   propietario: { id: "p1", nombre: "María Elena Garza Treviño", rfc: null, clabe: "032180000118359719", comision_pct: 5 },
-  pagos: [{ pago_id: "x1", fecha: "2026-11-05", monto: 8500, metodo: "transferencia", propiedad: "Colotlán", unidad: "Casa 1", periodo_cargo: "2026-11-01" }],
+  pagos: [{ pago_id: "x1", fecha: "2026-11-05", monto: 8500, metodo: "spei", propiedad: "Colotlán", unidad: "Casa 1", periodo_cargo: "2026-11-01" }],
   gastos: [{ gasto_id: "g1", fecha: "2026-11-12", concepto: "Reparación de boiler", categoria: "mantenimiento", monto: 1850, proveedor: null, propiedad: "Colotlán", unidad: "Casa 1" }],
   actual: null, desactualizada: false,
 });

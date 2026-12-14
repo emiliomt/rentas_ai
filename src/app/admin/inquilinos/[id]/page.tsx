@@ -6,11 +6,10 @@ import { BotonEliminar } from "@/components/crud/eliminar";
 import { FormularioCrud } from "@/components/crud/formulario";
 import { Encabezado, Insignia } from "@/components/crud/ui";
 import { un } from "@/lib/consultas";
-import { valoresDeFila } from "@/lib/crud";
 import { formatFecha } from "@/lib/dates";
 import { createClient } from "@/lib/supabase/server";
 import { actualizarInquilino, eliminarInquilino } from "../actions";
-import { camposInquilino, CLAVES_INQUILINO } from "../campos";
+import { camposInquilino, valoresInquilino } from "../campos";
 
 export const metadata = { title: "Inquilino" };
 
@@ -38,7 +37,7 @@ export default async function EditarInquilino({ params }: { params: Promise<{ id
         <p className="mb-4 text-sm">Aval actual: <a href={avalUrl} target="_blank" rel="noopener noreferrer" className="text-anzu-700 underline">ver archivo</a>
           <span className="text-stone-500"> (enlace temporal; subir otro lo reemplaza)</span></p>
       ) : null}
-      <FormularioCrud campos={camposInquilino(true)} valores={valoresDeFila(i, CLAVES_INQUILINO)}
+      <FormularioCrud campos={camposInquilino(true)} valores={valoresInquilino(i)}
         accion={actualizarInquilino.bind(null, id)} cancelarHref="/admin/inquilinos" />
 
       <section className="mt-8">

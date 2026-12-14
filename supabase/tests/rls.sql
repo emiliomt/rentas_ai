@@ -1,6 +1,6 @@
 -- Pruebas de RLS, triggers y restricciones. Se ejecuta DESPUÉS de migraciones + seed.
 -- Cada bloque falla con ASSERT/excepción; psql corre con ON_ERROR_STOP=1.
--- Identidades del seed:  admin f…01 · María (P1) f…02 · Jorge (P2) f…03
+-- Identidades del seed:  admin f…01 · María (P1) f…02 · Jorge (P2) f…03 · Laura (P3) f…04
 
 -- ============ Datos de apoyo para storage (como superusuario) ============
 insert into storage.objects (bucket_id, name) values
@@ -52,8 +52,8 @@ begin
   begin
     update public.propietarios set comision_pct = 0; get diagnostics n = row_count;
     assert n = 0, 'María no debió poder cambiar su comisión';
-    delete from public.pagos; get diagnostics n = row_count;
-    assert n = 0, 'María no debió poder borrar pagos';
+    begin delete from public.pagos; assert false, 'María no debió poder borrar pagos';
+    exception when insufficient_privilege then null; end;
     update public.profiles set rol = 'admin'; get diagnostics n = row_count;
     assert n = 0, 'María no debió poder auto-promoverse a admin';
   end;
@@ -75,10 +75,10 @@ begin
   set local role authenticated;
 
   assert (select count(*) from public.propiedades) = 1, 'Jorge: 1 propiedad';
-  assert (select count(*) from public.unidades)    = 4, 'Jorge: 4 unidades';
-  assert (select count(*) from public.gastos)      = 4, 'Jorge: 4 gastos';
+  assert (select count(*) from public.unidades)    = 2, 'Jorge: 2 unidades (Torre MTY)';
+  assert (select count(*) from public.gastos)      = 3, 'Jorge: 3 gastos';
   assert (select count(*) from public.liquidaciones) = 0, 'Jorge no ve su liquidación en borrador';
-  assert (select count(*) from public.portal_contratos) = 3, 'Jorge: 3 contratos en portal';
+  assert (select count(*) from public.portal_contratos) = 2, 'Jorge: 2 contratos en portal';
   assert (select count(*) from storage.objects where bucket_id = 'comprobantes') = 1, 'Jorge ve solo el comprobante de gasto de su unidad';
   assert (select count(*) from storage.objects where bucket_id in ('contratos', 'inquilinos')) = 0, 'Jorge no lee contratos ni avales';
 
@@ -105,12 +105,12 @@ begin
   perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
   set local role authenticated;
 
-  assert (select count(*) from public.propietarios)  = 2, 'admin: 2 propietarios';
-  assert (select count(*) from public.propiedades)   = 3, 'admin: 3 propiedades';
+  assert (select count(*) from public.propietarios)  = 3, 'admin: 3 propietarios';
+  assert (select count(*) from public.propiedades)   = 4, 'admin: 4 propiedades';
   assert (select count(*) from public.unidades)      = 8, 'admin: 8 unidades';
   assert (select count(*) from public.inquilinos)    = 6, 'admin: 6 inquilinos';
   assert (select count(*) from public.contratos)     = 6, 'admin: 6 contratos';
-  assert (select count(*) from public.liquidaciones) = 2, 'admin ve borrador y pagada';
+  assert (select count(*) from public.liquidaciones) = 3, 'admin ve la pagada y 2 borradores';
   assert (select count(*) from storage.objects)      = 9, 'admin ve todos los archivos';
 
   -- Un cliente (ni siquiera admin) no ejecuta funciones de cron: solo service_role
@@ -122,15 +122,18 @@ end $$;
 
 -- ============ Liquidación demo: números esperados ============
 do $$
-declare p1 public.liquidaciones; p2 public.liquidaciones;
+declare p1 public.liquidaciones; p2 public.liquidaciones; p3 public.liquidaciones;
 begin
   select * into p1 from public.liquidaciones where propietario_id = 'a1000000-0000-4000-8000-000000000001';
   select * into p2 from public.liquidaciones where propietario_id = 'a1000000-0000-4000-8000-000000000002';
+  select * into p3 from public.liquidaciones where propietario_id = 'a1000000-0000-4000-8000-000000000003';
   assert p1.rentas_cobradas = 30500.00 and p1.comision = 1525.00 and p1.gastos = 6050.00 and p1.neto = 22925.00,
     format('P1 liquidación inesperada: %s/%s/%s/%s', p1.rentas_cobradas, p1.comision, p1.gastos, p1.neto);
-  assert p2.rentas_cobradas = 36500.00 and p2.comision = 1642.50 and p2.gastos = 780.00 and p2.neto = 34077.50,
+  assert p2.rentas_cobradas = 23500.00 and p2.comision = 1057.50 and p2.gastos = 780.00 and p2.neto = 21662.50,
     format('P2 liquidación inesperada: %s/%s/%s/%s', p2.rentas_cobradas, p2.comision, p2.gastos, p2.neto);
-  assert p1.estado = 'pagada' and p2.estado = 'borrador', 'estados de liquidaciones demo';
+  assert p3.rentas_cobradas = 13000.00 and p3.comision = 650.00 and p3.gastos = 0 and p3.neto = 12350.00,
+    format('P3 liquidación inesperada: %s/%s/%s/%s', p3.rentas_cobradas, p3.comision, p3.gastos, p3.neto);
+  assert p1.estado = 'pagada' and p2.estado = 'borrador' and p3.estado = 'borrador', 'estados de liquidaciones demo';
 end $$;
 
 -- ============ Estados de cargo ============
@@ -153,7 +156,7 @@ begin
   select id into cid from public.cargos
    where contrato_id = 'e1000000-0000-4000-8000-000000000005'
      and periodo = (date_trunc('month', current_date) - interval '1 month')::date;
-  insert into public.pagos (cargo_id, monto, fecha, metodo) values (cid, 11500, current_date, 'transferencia');
+  insert into public.pagos (cargo_id, monto, fecha, metodo) values (cid, 11500, current_date, 'spei');
   assert (select estado from public.cargos where id = cid) = 'pagado', 'pago completo → pagado';
   delete from public.pagos where cargo_id = cid;
   assert (select estado from public.cargos where id = cid) = 'vencido', 'sin pagos y fuera de plazo → vencido';
@@ -224,13 +227,13 @@ begin
   begin update public.liquidaciones set neto = 0 where estado = 'pagada';
         assert false, 'liquidación pagada no se edita'; exception when check_violation then null; end;
   -- el borrador sí se puede recalcular
-  update public.liquidaciones set rentas_cobradas = 36500.00 where estado = 'borrador';
+  update public.liquidaciones set rentas_cobradas = rentas_cobradas where estado = 'borrador';
 end $$;
 
 -- ============ El estado de la unidad sigue al contrato activo ============
 do $$
-declare u3 constant uuid := 'c1000000-0000-4000-8000-000000000003';  -- Casa 3: vacía, sin contrato
-        u8 constant uuid := 'c1000000-0000-4000-8000-000000000008';  -- Depto 202: mantenimiento
+declare u3 constant uuid := 'c1000000-0000-4000-8000-000000000008';  -- Casa B (Saltillo): vacía, sin contrato
+        u8 constant uuid := 'c1000000-0000-4000-8000-000000000003';  -- Casa 3 (Colotlán): mantenimiento
         cid uuid;
 begin
   -- borrador no cambia nada
@@ -315,13 +318,12 @@ begin
   set local role authenticated;
 
   -- un gasto nuevo en el periodo vuelve obsoleto el borrador
-  insert into public.gastos (unidad_id, concepto, categoria, monto, fecha, cobrar_a_propietario)
-  values ('c1000000-0000-4000-8000-000000000005', 'gasto tardío', 'otro', 100, m2 + 7, true) returning id into gid;
+  gid := public.register_expense('c1000000-0000-4000-8000-000000000005', 'gasto tardío', 'otro', 100, m2 + 7, null, true);
   begin perform public.marcar_liquidacion_pagada(lid, current_date);
         assert false, 'borrador desactualizado no debe cerrarse';
   exception when check_violation then
     assert sqlerrm like '%desactualizada%', 'mensaje de desactualizada: ' || sqlerrm; end;
-  delete from public.gastos where id = gid;
+  perform public.delete_expense(gid);
 
   -- fecha futura
   begin perform public.marcar_liquidacion_pagada(lid, current_date + 1);
@@ -333,7 +335,7 @@ begin
   reset role;
 
   select count(*) into n from public.pagos where liquidacion_id = lid;
-  assert n = 3, format('3 pagos estampados, hay %s', n);
+  assert n = 2, format('2 pagos estampados (Torre MTY), hay %s', n);
   select count(*) into n from public.gastos where liquidacion_id = lid;
   assert n = 1, format('1 gasto cobrable estampado, hay %s', n);
   assert (select estado from public.liquidaciones where id = lid) = 'pagada', 'quedó pagada';
@@ -345,7 +347,7 @@ begin
   set local role authenticated;
   begin perform public.marcar_liquidacion_pagada(lid, current_date);
         assert false, 'ya pagada'; exception when check_violation then null; end;
-  begin update public.pagos set monto = 1 where liquidacion_id = lid;
+  begin perform public.delete_payment((select id from public.pagos where liquidacion_id = lid limit 1));
         assert false, 'pago estampado congelado'; exception when check_violation then null; end;
   reset role;
 end $$;
@@ -378,12 +380,13 @@ begin
   set local role service_role;
   select count(*) into n from public.profiles;
   assert n >= 3, 'service_role lee profiles';
-  insert into public.recordatorios_log (cargo_id, tipo) select id, 'atrasado' from public.cargos limit 1;
+  begin insert into public.recordatorios_log (cargo_id, tipo) select id, 'atrasado' from public.cargos limit 1;
+        assert false, 'service_role ya no escribe directo en recordatorios_log';
+  exception when insufficient_privilege then null; end;
   assert (select count(*) from public.configuracion) = 1, 'service_role lee configuración';
   perform public.actualizar_estados_cargos();                 -- el cron diario solo corre con service_role
   perform 1 from public.v_pagos_liquidables limit 1;
   reset role;
-  delete from public.recordatorios_log;
 end $$;
 
 -- ============ configuración: datos de pago y acceso ============

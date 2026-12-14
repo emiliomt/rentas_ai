@@ -54,6 +54,14 @@ export const porcentaje = z.preprocess(
 export const entero = (min: number, max: number, msg: string) =>
   z.preprocess(aNumero, z.number({ error: msg }).int(msg).min(min, msg).max(max, msg));
 
+/** Monto opcional (≥ 0): "" → null. */
+export const dineroOpcional = (msg = "El monto no puede ser negativo") =>
+  z.preprocess(vacioAUndefined, dinero(0, msg).optional()).transform((v) => v ?? null);
+
+/** Entero opcional en un rango: "" → null. */
+export const enteroOpcional = (min: number, max: number, msg: string) =>
+  z.preprocess(vacioAUndefined, entero(min, max, msg).optional()).transform((v) => v ?? null);
+
 export const checkbox = z.preprocess((v) => v === "on" || v === "true" || v === true, z.boolean());
 
 export const rfcOpcional = z

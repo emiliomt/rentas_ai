@@ -13,20 +13,20 @@ const salida = join(raiz, "supabase", "aplicar-en-sql-editor.sql");
 
 export function construirBundle() {
   const archivos = readdirSync(dirMigraciones).filter((f) => f.endsWith(".sql")).sort();
-  const partes = archivos.map((f) => `-- ---------------------------------------------------------------------------\n-- ${f}\n-- ---------------------------------------------------------------------------\n${readFileSync(join(dirMigraciones, f), "utf8").trim()}\n`);
+  // Una transacción POR migración: un valor nuevo de enum (ALTER TYPE … ADD VALUE) no se puede usar en la misma
+  // transacción que lo agrega, y una migración posterior sí puede necesitarlo.
+  const partes = archivos.map((f) => `-- ---------------------------------------------------------------------------\n-- ${f}\n-- ---------------------------------------------------------------------------\nbegin;\n\n${readFileSync(join(dirMigraciones, f), "utf8").trim()}\n\ncommit;\n`);
   return [
     "-- =============================================================================",
     "-- Anzu Rentas · TODAS las migraciones en un solo archivo (generado; no editar a mano).",
     "-- Pégalo completo en Supabase → SQL Editor y ejecútalo UNA sola vez en un proyecto vacío.",
-    "-- Va dentro de una transacción: si algo falla, no se aplica nada y puedes corregir y reintentar.",
+    "-- Cada migración va en SU PROPIA transacción: si una falla, las anteriores ya quedaron aplicadas y esa no se aplica.",
+    "-- Corrige el error y ejecuta desde la migración que falló (copia de ese punto en adelante), NO el archivo completo.",
     "-- NO incluye datos de demostración (seed): en producción no se debe ejecutar.",
     "-- Regenerar: node scripts/generar-sql.mjs",
     "-- =============================================================================",
-    "begin;",
     "",
     ...partes,
-    "commit;",
-    "",
   ].join("\n");
 }
 

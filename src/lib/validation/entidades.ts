@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  checkbox, clabeOpcional, dinero, emailOpcional, entero, fechaIso, guid, porcentaje, rfcOpcional,
-  telefonoOpcional, texto, textoOpcional,
+  checkbox, clabeOpcional, dinero, dineroOpcional, emailOpcional, entero, enteroOpcional, fechaIso, guid, porcentaje, rfcOpcional,
+  telefonoOpcional, texto, textoOpcional, vacioAUndefined,
 } from "./comunes";
 
 export const propietarioSchema = z.object({
@@ -27,12 +27,47 @@ export const unidadSchema = z.object({
   estado: z.enum(["vacia", "mantenimiento"], { error: "Selecciona el estado" }).optional(),
 });
 
-export const inquilinoSchema = z.object({
-  nombre: texto(200, "Ingresa el nombre"),
-  telefono: telefonoOpcional,
-  email: emailOpcional,
-  aval_texto: textoOpcional(2000),
-});
+export const BURO_RESULTADOS = ["sin_historial", "sin_atrasos", "atrasos_leves", "atrasos_graves"] as const;
+
+/**
+ * Inquilino con datos para evaluarlo (ingreso, empleo, buró, referencias). El formulario captura 2 referencias como
+ * campos planos (ref1_*, ref2_*); el esquema devuelve `referencias` como arreglo listo para la columna jsonb.
+ */
+export const inquilinoSchema = z
+  .object({
+    nombre: texto(200, "Ingresa el nombre"),
+    telefono: telefonoOpcional,
+    email: emailOpcional,
+    aval_texto: textoOpcional(2000),
+    ingreso_mensual_declarado: dineroOpcional("El ingreso no puede ser negativo"),
+    ingreso_verificado: checkbox,
+    empleador: textoOpcional(200),
+    antiguedad_meses: enteroOpcional(0, 1200, "Entre 0 y 1,200 meses"),
+    buro_resultado: z
+      .preprocess(vacioAUndefined, z.enum(BURO_RESULTADOS, { error: "Resultado de buró no válido" }).optional())
+      .transform((v) => v ?? null),
+    ref1_nombre: textoOpcional(120), ref1_telefono: telefonoOpcional, ref1_relacion: textoOpcional(60),
+    ref2_nombre: textoOpcional(120), ref2_telefono: telefonoOpcional, ref2_relacion: textoOpcional(60),
+  })
+  .superRefine((d, ctx) => {
+    if (d.ingreso_verificado && d.ingreso_mensual_declarado == null) {
+      ctx.addIssue({ code: "custom", path: ["ingreso_mensual_declarado"], message: "Para marcar el ingreso como verificado, captura el ingreso" });
+    }
+    for (const n of [1, 2] as const) {
+      const nombre = d[`ref${n}_nombre`], tel = d[`ref${n}_telefono`], rel = d[`ref${n}_relacion`];
+      if (nombre || tel || rel) {
+        if (!nombre) ctx.addIssue({ code: "custom", path: [`ref${n}_nombre`], message: "Falta el nombre de la referencia" });
+        if (!tel) ctx.addIssue({ code: "custom", path: [`ref${n}_telefono`], message: "Falta el teléfono de la referencia" });
+      }
+    }
+  })
+  .transform(({ ref1_nombre, ref1_telefono, ref1_relacion, ref2_nombre, ref2_telefono, ref2_relacion, ...resto }) => ({
+    ...resto,
+    referencias: [
+      { nombre: ref1_nombre, telefono: ref1_telefono, relacion: ref1_relacion },
+      { nombre: ref2_nombre, telefono: ref2_telefono, relacion: ref2_relacion },
+    ].filter((r) => r.nombre),
+  }));
 
 const contratoBase = z.object({
   unidad_id: guid("Selecciona la unidad"),

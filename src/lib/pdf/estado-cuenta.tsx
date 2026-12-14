@@ -30,7 +30,7 @@ const s = StyleSheet.create({
   pie: { position: "absolute", bottom: 24, left: 40, right: 40, flexDirection: "row", justifyContent: "space-between", fontSize: 8, color: GRIS },
 });
 
-const metodo: Record<string, string> = { transferencia: "Transferencia", efectivo: "Efectivo", deposito: "Depósito" };
+const metodo: Record<string, string> = { spei: "SPEI", efectivo: "Efectivo", deposito: "Depósito", otro: "Otro" };
 const categoria: Record<string, string> = { mantenimiento: "Mantenimiento", predial: "Predial", agua: "Agua", luz: "Luz", legal: "Legal", otro: "Otro" };
 
 export function EstadoCuentaPdf({ ec, generado }: { ec: EstadoCuenta; generado: string }) {

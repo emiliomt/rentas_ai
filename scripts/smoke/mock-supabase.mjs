@@ -198,6 +198,186 @@ function hayHijos(tabla, fila) {
   return (HIJOS[tabla] ?? []).some((h) => (db[h] ?? []).some((r) => r[fk(tabla)] === fila.id));
 }
 
+// ---------- Funciones de Postgres (Fase 1): equivalentes SIMULADOS de supabase/migrations/…013 ----------
+// La fuente de verdad es el SQL (probado en supabase/tests/funciones.sql). Estas copias solo permiten ejercitar la UI.
+db.action_log = [];
+const PROTEGIDAS = new Set(["pagos", "cargos", "gastos", "incidencias", "liquidaciones", "recordatorios_log", "action_log"]);
+const MINUTOS = { charges_generated: 5, charge_created: 0, charge_updated: 2, charge_deleted: 1, charge_states_updated: 0, payment_registered: 3, payment_deleted: 2,
+  expense_registered: 4, expense_updated: 2, expense_deleted: 1, incident_created: 5, incident_updated: 2, incident_deleted: 1,
+  settlement_generated: 10, settlement_draft_deleted: 1, settlement_paid: 6, reminder_marked_sent: 1, reminder_unmarked: 0 };
+const SOLO_SISTEMA_PUEDE = new Set(["generate_charges", "create_incident", "actualizar_estados_cargos"]);
+const P0 = (m) => err("P0001", m);
+const CV = (m) => err("23514", m);
+const sumarDiasIso = (iso, n) => new Date(Date.parse(iso) + n * 86400000).toISOString().slice(0, 10);
+
+/** Quién llama: persona admin (JWT), sistema (llave de servicio) o preparación de pruebas (sin Authorization). null = sin permiso. */
+function actorDe(req, nombre, etiqueta) {
+  const e = userOf(req);
+  if (e) { const pf = db.profiles.find((x) => x.id === e[1].id); return pf?.rol === "admin" ? { tipo: "human", id: pf.id } : null; }
+  if (req.headers.authorization) return SOLO_SISTEMA_PUEDE.has(nombre) ? { tipo: "agent", id: `system:${etiqueta || "app"}` } : null;
+  return { tipo: "human", id: "db:postgres" };
+}
+function logAccion(a, tipo, unidad, contrato, payload, args) {
+  db.action_log.push({ id: randomUUID(), unit_id: unidad ?? null, contract_id: contrato ?? null, actor_type: a.tipo, actor_id: a.id, action_type: tipo,
+    minutes: args?.p_minutes ?? MINUTOS[tipo] ?? 0, approved_by: null, payload, created_at: new Date().toISOString() });
+}
+const infoCargo = (id) => { const ca = db.cargos.find((x) => x.id === id); const co = ca && db.contratos.find((x) => x.id === ca.contrato_id); return ca && co ? { ca, co } : null; };
+const actorUuid = (a) => (/^[0-9a-f-]{36}$/.test(a.id) ? a.id : null);
+
+const RPC = {
+  generate_charges(q, a) {
+    const p = q.p_periodo;
+    if (!p || p.slice(8, 10) !== "01") return { error: P0("El periodo debe ser el primer día del mes") };
+    if (p > hoyMx().slice(0, 8) + "01") return { error: P0("No se generan cargos de meses futuros") };
+    let creados = 0, ya = 0, omit = 0; const ids = [];
+    for (const c of [...db.contratos].filter((x) => x.estado === "activo").sort((x, y) => x.id.localeCompare(y.id))) {
+      if (db.cargos.some((x) => x.contrato_id === c.id && x.periodo === p)) { ya++; continue; }
+      const vence = sumarDiasIso(p, c.dia_pago - 1);
+      if (vence < c.fecha_inicio || vence > c.fecha_fin) { omit++; continue; }
+      const fila = { id: randomUUID(), created_at: new Date().toISOString(), contrato_id: c.id, periodo: p, monto: c.renta_mensual, vence, recordatorios_enviados: 0 };
+      reglasEspeciales("cargos", fila, true); db.cargos.push(fila); creados++; ids.push(c.id);
+      logAccion(a, "charge_created", c.unidad_id, c.id, { cargo_id: fila.id, periodo: p, monto: c.renta_mensual, vence }, { p_minutes: 0 });
+    }
+    if (creados > 0) logAccion(a, "charges_generated", null, null, { periodo: p, creados, ya_existian: ya, omitidos: omit, contratos: ids }, q);
+    return { data: { periodo: p, creados, ya_existian: ya, omitidos: omit } };
+  },
+  update_charge(q, a) {
+    const i = infoCargo(q.p_cargo_id); if (!i) return { error: P0("El cargo no existe") };
+    if (!(q.p_monto > 0)) return { error: P0("El monto debe ser mayor a 0") };
+    if (!q.p_vence) return { error: P0("Indica la fecha de vencimiento") };
+    const pagado = pagadoDe(i.ca.id);
+    if (q.p_monto < pagado) return { error: P0(`Ya se pagó más que eso: el monto no puede ser menor a $${pagado.toLocaleString("en-US", { minimumFractionDigits: 2 })}`) };
+    const antes = { monto: i.ca.monto, vence: i.ca.vence };
+    i.ca.monto = q.p_monto; i.ca.vence = q.p_vence; recalcCargo(i.ca.id);
+    logAccion(a, "charge_updated", i.co.unidad_id, i.co.id, { cargo_id: i.ca.id, monto_antes: antes.monto, monto_despues: q.p_monto, vence_antes: antes.vence, vence_despues: q.p_vence }, q);
+    return { data: null };
+  },
+  delete_charge(q, a) {
+    const i = infoCargo(q.p_cargo_id); if (!i) return { error: P0("El cargo no existe") };
+    if (db.pagos.some((p) => p.cargo_id === i.ca.id)) return { error: P0("Este cargo ya tiene pagos y no se puede eliminar. Quita primero los pagos.") };
+    db.recordatorios_log = db.recordatorios_log.filter((r) => r.cargo_id !== i.ca.id);
+    db.cargos = db.cargos.filter((c) => c.id !== i.ca.id);
+    logAccion(a, "charge_deleted", i.co.unidad_id, i.co.id, { cargo_id: i.ca.id, periodo: i.ca.periodo, monto: i.ca.monto }, q);
+    return { data: null };
+  },
+  register_payment(q, a) {
+    const i = infoCargo(q.p_cargo_id); if (!i) return { error: P0("El cargo no existe") };
+    if (!(q.p_monto > 0)) return { error: P0("El monto debe ser mayor a 0") };
+    if (!q.p_fecha || q.p_fecha > hoyMx()) return { error: P0("La fecha del pago no puede ser futura") };
+    if (!q.p_metodo) return { error: P0("Selecciona el método de pago") };
+    if (!["spei", "efectivo", "deposito", "otro"].includes(q.p_metodo)) return { error: err("22P02", `invalid input value for enum metodo_pago: "${q.p_metodo}"`) };
+    const fila = { id: randomUUID(), created_at: new Date().toISOString(), cargo_id: i.ca.id, monto: q.p_monto, fecha: q.p_fecha, metodo: q.p_metodo, comprobante_path: q.p_comprobante_path ?? null, registrado_por: actorUuid(a) };
+    const e = reglasEspeciales("pagos", fila, true); if (e) return { error: e };
+    db.pagos.push(fila); recalcCargo(i.ca.id);
+    logAccion(a, "payment_registered", i.co.unidad_id, i.co.id, { pago_id: fila.id, cargo_id: i.ca.id, monto: q.p_monto, fecha: q.p_fecha, metodo: q.p_metodo, con_comprobante: q.p_comprobante_path != null }, q);
+    return { data: fila.id };
+  },
+  delete_payment(q, a) {
+    const p = db.pagos.find((x) => x.id === q.p_pago_id); if (!p) return { error: P0("El pago no existe") };
+    const i = infoCargo(p.cargo_id);
+    if (p.liquidacion_id) return { error: CV("El registro pertenece a una liquidación pagada y no se puede modificar ni eliminar") };
+    db.pagos = db.pagos.filter((x) => x.id !== p.id); recalcCargo(p.cargo_id);
+    logAccion(a, "payment_deleted", i?.co.unidad_id, i?.co.id, { pago_id: p.id, cargo_id: p.cargo_id, monto: p.monto, metodo: p.metodo }, q);
+    return { data: null };
+  },
+  register_expense(q, a) {
+    if (!db.unidades.some((u) => u.id === q.p_unidad_id)) return { error: P0("La unidad no existe") };
+    if (!q.p_concepto?.trim()) return { error: P0("Describe el gasto") };
+    if (!(q.p_monto > 0)) return { error: P0("El monto debe ser mayor a 0") };
+    if (!q.p_fecha || q.p_fecha > hoyMx()) return { error: P0("La fecha del gasto no puede ser futura") };
+    const fila = { id: randomUUID(), created_at: new Date().toISOString(), unidad_id: q.p_unidad_id, concepto: q.p_concepto.trim(), categoria: q.p_categoria, monto: q.p_monto, fecha: q.p_fecha,
+      proveedor: q.p_proveedor?.trim() || null, cobrar_a_propietario: q.p_cobrar ?? true, comprobante_path: q.p_comprobante_path ?? null, registrado_por: actorUuid(a) };
+    db.gastos.push(fila);
+    logAccion(a, "expense_registered", q.p_unidad_id, null, { gasto_id: fila.id, monto: q.p_monto, categoria: q.p_categoria, cobrar_a_propietario: fila.cobrar_a_propietario, con_comprobante: fila.comprobante_path != null }, q);
+    return { data: fila.id };
+  },
+  update_expense(q, a) {
+    const g = db.gastos.find((x) => x.id === q.p_gasto_id); if (!g) return { error: P0("El gasto no existe") };
+    if (!q.p_concepto?.trim()) return { error: P0("Describe el gasto") };
+    if (!(q.p_monto > 0)) return { error: P0("El monto debe ser mayor a 0") };
+    if (!q.p_fecha || q.p_fecha > hoyMx()) return { error: P0("La fecha del gasto no puede ser futura") };
+    if (g.liquidacion_id) return { error: CV("El registro pertenece a una liquidación pagada y no se puede modificar ni eliminar") };
+    const antes = g.monto;
+    Object.assign(g, { concepto: q.p_concepto.trim(), categoria: q.p_categoria, monto: q.p_monto, fecha: q.p_fecha, proveedor: q.p_proveedor?.trim() || null,
+      cobrar_a_propietario: q.p_cobrar ?? true, comprobante_path: q.p_comprobante_path ?? g.comprobante_path });
+    logAccion(a, "expense_updated", g.unidad_id, null, { gasto_id: g.id, monto_antes: antes, monto_despues: q.p_monto }, q);
+    return { data: null };
+  },
+  delete_expense(q, a) {
+    const g = db.gastos.find((x) => x.id === q.p_gasto_id); if (!g) return { error: P0("El gasto no existe") };
+    if (g.liquidacion_id) return { error: CV("El registro pertenece a una liquidación pagada y no se puede modificar ni eliminar") };
+    db.gastos = db.gastos.filter((x) => x.id !== g.id);
+    logAccion(a, "expense_deleted", g.unidad_id, null, { gasto_id: g.id, monto: g.monto, concepto: g.concepto }, q);
+    return { data: null };
+  },
+  create_incident(q, a) {
+    if (!db.unidades.some((u) => u.id === q.p_unidad_id)) return { error: P0("La unidad no existe") };
+    if (!q.p_descripcion?.trim()) return { error: P0("Describe la incidencia") };
+    if (q.p_descripcion.length > 2000) return { error: P0("La descripción es demasiado larga (máximo 2000 caracteres)") };
+    if ((q.p_fotos ?? []).length > 10) return { error: P0("Máximo 10 fotos por incidencia") };
+    const fila = { id: randomUUID(), created_at: new Date().toISOString(), unidad_id: q.p_unidad_id, descripcion: q.p_descripcion.trim(), prioridad: q.p_prioridad ?? "media", fotos: q.p_fotos ?? [] };
+    reglasEspeciales("incidencias", fila, true); db.incidencias.push(fila);
+    logAccion(a, "incident_created", q.p_unidad_id, null, { incidencia_id: fila.id, prioridad: fila.prioridad, fotos: fila.fotos.length }, q);
+    return { data: fila.id };
+  },
+  update_incident(q, a) {
+    const i = db.incidencias.find((x) => x.id === q.p_incidencia_id); if (!i) return { error: P0("La incidencia no existe") };
+    if (!q.p_descripcion?.trim()) return { error: P0("Describe la incidencia") };
+    if (!q.p_prioridad || !q.p_estado) return { error: P0("Indica prioridad y estado") };
+    if (q.p_fotos && q.p_fotos.length > 10) return { error: P0("Máximo 10 fotos por incidencia") };
+    const antes = { estado: i.estado, prioridad: i.prioridad };
+    const nueva = { ...i, descripcion: q.p_descripcion.trim(), prioridad: q.p_prioridad, estado: q.p_estado, fotos: q.p_fotos ?? i.fotos };
+    reglasEspeciales("incidencias", nueva, false); Object.assign(i, nueva);
+    logAccion(a, "incident_updated", i.unidad_id, null, { incidencia_id: i.id, estado_antes: antes.estado, estado_despues: q.p_estado, prioridad_antes: antes.prioridad, prioridad_despues: q.p_prioridad }, q);
+    return { data: null };
+  },
+  delete_incident(q, a) {
+    const i = db.incidencias.find((x) => x.id === q.p_incidencia_id); if (!i) return { error: P0("La incidencia no existe") };
+    db.incidencias = db.incidencias.filter((x) => x.id !== i.id);
+    logAccion(a, "incident_deleted", i.unidad_id, null, { incidencia_id: i.id }, q);
+    return { data: null };
+  },
+  save_settlement_draft(q, a) {
+    if (!q.p_periodo || q.p_periodo.slice(8, 10) !== "01") return { error: P0("El periodo debe ser el primer día del mes") };
+    if (!db.propietarios.some((p) => p.id === q.p_propietario_id)) return { error: P0("El propietario no existe") };
+    const campos = { rentas_cobradas: q.p_rentas_cobradas, comision_pct: q.p_comision_pct, comision: q.p_comision, gastos: q.p_gastos, saldo_anterior: q.p_saldo_anterior ?? 0, neto: q.p_neto };
+    const e = reglasEspeciales("liquidaciones", { ...campos, estado: "borrador" }, true); if (e) return { error: e };
+    let l = db.liquidaciones.find((x) => x.propietario_id === q.p_propietario_id && x.periodo === q.p_periodo);
+    if (l?.estado === "pagada") return { error: CV("La liquidación de ese periodo ya está pagada y no se puede modificar") };
+    if (l) Object.assign(l, campos);
+    else { l = { id: randomUUID(), created_at: new Date().toISOString(), propietario_id: q.p_propietario_id, periodo: q.p_periodo, ...campos, estado: "borrador", fecha_pago: null }; db.liquidaciones.push(l); }
+    logAccion(a, "settlement_generated", null, null, { liquidacion_id: l.id, propietario_id: l.propietario_id, periodo: l.periodo, rentas_cobradas: campos.rentas_cobradas, comision: campos.comision, gastos: campos.gastos, neto: campos.neto }, q);
+    return { data: l.id };
+  },
+  delete_settlement_draft(q, a) {
+    const l = db.liquidaciones.find((x) => x.id === q.p_liquidacion_id); if (!l) return { error: P0("La liquidación no existe") };
+    if (l.estado !== "borrador") return { error: CV("Solo se pueden eliminar liquidaciones en borrador") };
+    db.liquidaciones = db.liquidaciones.filter((x) => x.id !== l.id);
+    logAccion(a, "settlement_draft_deleted", null, null, { liquidacion_id: l.id, propietario_id: l.propietario_id, periodo: l.periodo }, q);
+    return { data: null };
+  },
+  register_reminder_sent(q, a) {
+    const i = infoCargo(q.p_cargo_id); if (!i) return { error: P0("El cargo no existe") };
+    const hoy = hoyMx();
+    if (!db.recordatorios_log.some((r) => r.cargo_id === i.ca.id && r.tipo === q.p_tipo && r.fecha === hoy)) {
+      db.recordatorios_log.push({ id: randomUUID(), cargo_id: i.ca.id, tipo: q.p_tipo, fecha: hoy, marcado_enviado_en: new Date().toISOString(), por: actorUuid(a) });
+      i.ca.recordatorios_enviados = (i.ca.recordatorios_enviados ?? 0) + 1;
+      logAccion(a, "reminder_marked_sent", i.co.unidad_id, i.co.id, { cargo_id: i.ca.id, tipo: q.p_tipo, recordatorios_enviados: i.ca.recordatorios_enviados }, q);
+    }
+    return { data: i.ca.recordatorios_enviados ?? 0 };
+  },
+  undo_reminder_sent(q, a) {
+    const i = infoCargo(q.p_cargo_id); if (!i) return { error: P0("El cargo no existe") };
+    const hoy = hoyMx(); const antes = db.recordatorios_log.length;
+    db.recordatorios_log = db.recordatorios_log.filter((r) => !(r.cargo_id === i.ca.id && r.tipo === q.p_tipo && r.fecha === hoy));
+    if (db.recordatorios_log.length < antes) {
+      i.ca.recordatorios_enviados = Math.max((i.ca.recordatorios_enviados ?? 0) - 1, 0);
+      logAccion(a, "reminder_unmarked", i.co.unidad_id, i.co.id, { cargo_id: i.ca.id, tipo: q.p_tipo, recordatorios_enviados: i.ca.recordatorios_enviados }, q);
+    }
+    return { data: i.ca.recordatorios_enviados ?? 0 };
+  },
+};
+
 function rest(req, res, url, raw) {
   const tabla = url.pathname.replace("/rest/v1/", "");
   const quiereObjeto = (req.headers.accept ?? "").includes("vnd.pgrst.object");
@@ -208,17 +388,31 @@ function rest(req, res, url, raw) {
     return send(res, code, rows);
   };
   if (tabla.startsWith("rpc/")) {
-    if (tabla === "rpc/actualizar_estados_cargos") {
+    const nombre = tabla.slice(4);
+    const args = JSON.parse(raw || "{}");
+    if (nombre === "actualizar_estados_cargos") {
       if (userOf(req)) return send(res, 403, err("42501", "permission denied for function actualizar_estados_cargos"));
       let cambiados = 0;
       for (const c of db.cargos) {
         if (c.estado === "pagado") continue;
         const antes = c.estado; recalcCargo(c.id); if (c.estado !== antes) cambiados++;
       }
+      if (cambiados > 0) logAccion({ tipo: "agent", id: "system:cron" }, "charge_states_updated", null, null, { actualizados: cambiados }, {});
       return send(res, 200, cambiados);
     }
-    if (tabla !== "rpc/marcar_liquidacion_pagada") return send(res, 404, err("42883", "function does not exist"));
-    const e = marcarPagada(JSON.parse(raw || "{}"), "u-admin"); return e ? send(res, 400, e) : send(res, 200, null);
+    if (nombre === "marcar_liquidacion_pagada") {
+      const a = actorDe(req, nombre, null);
+      if (!a) return send(res, 403, err("42501", "No autorizado"));
+      const e = marcarPagada(args, actorUuid(a) ?? a.id); if (e) return send(res, 400, e);
+      const l = db.liquidaciones.find((x) => x.id === args.p_id);
+      logAccion(a, "settlement_paid", null, null, { liquidacion_id: l.id, propietario_id: l.propietario_id, periodo: l.periodo, neto: l.neto, fecha_pago: args.p_fecha }, {});
+      return send(res, 200, null);
+    }
+    if (!RPC[nombre]) return send(res, 404, err("PGRST202", `Could not find the function public.${nombre} in the schema cache`));
+    const a = actorDe(req, nombre, args.p_actor_id);
+    if (!a) return send(res, 403, err("42501", "No autorizado"));
+    const r = RPC[nombre](args, a);
+    return r.error ? send(res, r.error.code === "P0001" ? 400 : 409, r.error) : send(res, 200, r.data);
   }
   const propId = propietarioDe(req);
   // MOCK_SIN_MIGRACION_9=1 simula una base a la que le falta la columna configuracion.datos_pago (PostgREST: PGRST204).
@@ -232,6 +426,8 @@ function rest(req, res, url, raw) {
     return responder(filtrar(tabla, url.searchParams, base).map((r) => proyectar(tabla, r, select)));
   }
   if (propId && tabla in db && !["GET", "HEAD"].includes(req.method)) return send(res, 403, err("42501", `permission denied for table ${tabla}`));
+  // Migración 13: nadie (authenticated ni service_role) escribe directo en estas tablas; los scripts de prueba (sin Authorization) preparan datos.
+  if (req.headers.authorization && PROTEGIDAS.has(tabla) && !["GET", "HEAD"].includes(req.method)) return send(res, 403, err("42501", `permission denied for table ${tabla}`));
   if (!(tabla in db)) return send(res, 404, err("42P01", `relation "${tabla}" does not exist`));
 
   if (req.method === "GET" || req.method === "HEAD") {

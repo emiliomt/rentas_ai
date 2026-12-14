@@ -41,7 +41,7 @@ const pdfTexto = (archivo) => execFileSync("pdftotext", ["-layout", archivo, "-"
   const c1 = await mk(u1, 8000, 5), c2 = await mk(u2, 6000, 10), c3 = await mk(u3, 10000, 3);
   const cargo = (c, periodo, monto, dia) => post("cargos", { contrato_id: c.id, periodo, monto, vence: suma(periodo, dia - 1) });
   const k1 = await cargo(c1, m1, 8000, 5), k2 = await cargo(c2, m1, 6000, 10), k3 = await cargo(c3, m1, 10000, 3), k3b = await cargo(c3, m0, 10000, 3);
-  const pago = (k, monto, fecha) => post("pagos", { cargo_id: k.id, monto, fecha, metodo: "transferencia" });
+  const pago = (k, monto, fecha) => post("pagos", { cargo_id: k.id, monto, fecha, metodo: "spei" });
   await pago(k1, 8000, suma(m1, 4)); await pago(k2, 6000, suma(m1, 9));             // A: 14,000
   await pago(k3, 1000, suma(m1, 2));                                                // B: 1,000 (resto sin cobrar)
   await pago(k3b, 10000, hoy);                                                      // B: mes en curso

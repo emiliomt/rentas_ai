@@ -10,7 +10,7 @@ export const pagoSchema = (ctx: { saldoCentavos: number; hoy: string }) =>
     .object({
       monto: dinero(0.01, "El monto debe ser mayor a 0"),
       fecha: fechaIso,
-      metodo: z.enum(["transferencia", "efectivo", "deposito"], { error: "Selecciona el método" }),
+      metodo: z.enum(["spei", "efectivo", "deposito", "otro"], { error: "Selecciona el método" }),
     })
     .superRefine((d, issue) => {
       if (aCentavos(d.monto) > ctx.saldoCentavos) {

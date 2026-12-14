@@ -1,45 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { planearCargos, venceDelPeriodo, type ContratoParaCargo } from "./cargos-mensuales";
 import { mensajeRecordatorio, recordatoriosDelDia, telefonoWhatsApp, tocaRecordarAtraso, type CargoParaRecordatorio } from "./recordatorios";
 
-const contrato = (o: Partial<ContratoParaCargo> = {}): ContratoParaCargo => ({
-  id: "k1", estado: "activo", renta_mensual: 8500, dia_pago: 5, fecha_inicio: "2026-01-01", fecha_fin: "2026-12-31", ...o,
-});
-
-describe("planearCargos", () => {
-  it("crea el cargo con monto y vencimiento (día 1 + día de pago − 1)", () => {
-    const { nuevos } = planearCargos([contrato({ renta_mensual: "8500.50", dia_pago: 10 })], "2026-12-01", new Set());
-    expect(nuevos).toEqual([{ contrato_id: "k1", periodo: "2026-12-01", monto: 8500.5, vence: "2026-12-10" }]);
-    expect(venceDelPeriodo("2027-02-01", 28)).toBe("2027-02-28");
-    expect(venceDelPeriodo("2026-12-01", 1)).toBe("2026-12-01");
-  });
-  it("solo contratos activos", () => {
-    const r = planearCargos(["borrador", "terminado", "cancelado"].map((estado, i) => contrato({ id: `k${i}`, estado })), "2026-06-01", new Set());
-    expect(r.nuevos).toHaveLength(0);
-    expect(r.omitidos.every((o) => o.motivo === "no-activo")).toBe(true);
-  });
-  it("es idempotente: no repite lo que ya existe", () => {
-    const r = planearCargos([contrato({ id: "a" }), contrato({ id: "b" })], "2026-06-01", new Set(["a"]));
-    expect(r.nuevos.map((n) => n.contrato_id)).toEqual(["b"]);
-    expect(r.omitidos).toEqual([{ contratoId: "a", motivo: "ya-existia" }]);
-  });
-  it("respeta la vigencia: el vencimiento debe caer entre inicio y fin (inclusive)", () => {
-    const p = "2026-06-01"; // día de pago 5 → vence 2026-06-05
-    expect(planearCargos([contrato({ fecha_inicio: "2026-06-05" })], p, new Set()).nuevos).toHaveLength(1);   // inicia justo el día de pago
-    expect(planearCargos([contrato({ fecha_inicio: "2026-06-06" })], p, new Set()).nuevos).toHaveLength(0);   // inicia después: se cobra a la firma
-    expect(planearCargos([contrato({ fecha_fin: "2026-06-05" })], p, new Set()).nuevos).toHaveLength(1);      // termina justo el día de pago
-    expect(planearCargos([contrato({ fecha_fin: "2026-06-04" })], p, new Set()).nuevos).toHaveLength(0);      // terminó antes
-    expect(planearCargos([contrato({ fecha_inicio: "2026-06-10" })], p, new Set()).omitidos[0]?.motivo).toBe("vence-antes-del-inicio");
-    expect(planearCargos([contrato({ fecha_fin: "2026-05-31" })], p, new Set()).omitidos[0]?.motivo).toBe("vence-despues-del-fin");
-  });
-  it("un contrato repetido en la entrada no duplica el cargo", () => {
-    expect(planearCargos([contrato(), contrato()], "2026-06-01", new Set()).nuevos).toHaveLength(1);
-  });
-  it("cambio de año y febrero", () => {
-    expect(planearCargos([contrato({ fecha_fin: "2027-12-31", dia_pago: 28 })], "2027-02-01", new Set()).nuevos[0]?.vence).toBe("2027-02-28");
-    expect(planearCargos([contrato({ fecha_fin: "2027-12-31" })], "2027-01-01", new Set()).nuevos[0]?.vence).toBe("2027-01-05");
-  });
-});
 
 const cargo = (o: Partial<CargoParaRecordatorio> = {}): CargoParaRecordatorio => ({
   id: "c1", monto: 8500, vence: "2026-12-10", periodo: "2026-12-01", pagos: [], propiedad: "Torre MTY", unidad: "Depto 101",

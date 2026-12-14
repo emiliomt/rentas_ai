@@ -103,7 +103,7 @@ const sinNativa = (page) => page.evaluate(() => document.querySelectorAll("form"
   await post("pagos", { cargo_id: rF.id, monto: 8000, fecha: hoy, metodo: "efectivo" }); // pagado → no aparece
   const rG = await nuevoCargo(c3, mAnt(mAnt(mesesAtras[2])), suma(hoy, -1));              // Carla: sin teléfono, atraso 1
   const rH = await nuevoCargo(c4, mAnt(mAnt(mAnt(mesesAtras[2]))), suma(hoy, -3), 10000);  // Diego: atraso 3, con pago parcial
-  await post("pagos", { cargo_id: rH.id, monto: 4000, fecha: suma(hoy, -2), metodo: "transferencia" });
+  await post("pagos", { cargo_id: rH.id, monto: 4000, fecha: suma(hoy, -2), metodo: "spei" });
 
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ ...devices["iPhone 13"], locale: "es-MX", deviceScaleFactor: 2 });

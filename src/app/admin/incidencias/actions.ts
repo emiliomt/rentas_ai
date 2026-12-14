@@ -41,14 +41,16 @@ export async function crearIncidencia(_previo: EstadoForm, fd: FormData): Promis
   const fotos = await subirFotos(supabase, parsed.data.unidad_id, archivos);
   if (!fotos.ok) return { ok: false, mensaje: fotos.mensaje, errores: { fotos: fotos.mensaje }, valores: planoDeForm(fd) };
 
-  const { data, error } = await supabase.from("incidencias").insert({ ...parsed.data, fotos: fotos.paths }).select("id").single();
+  const { data, error } = await supabase.rpc("create_incident", {
+    p_unidad_id: parsed.data.unidad_id, p_descripcion: parsed.data.descripcion, p_prioridad: parsed.data.prioridad, p_fotos: fotos.paths,
+  });
   if (error) {
     await Promise.all(fotos.paths.map((p) => borrarArchivo(supabase, BUCKET, p)));
     return estadoDb(error, fd);
   }
   revalidatePath("/admin/incidencias");
   revalidatePath("/admin");
-  redirect(`/admin/incidencias/${data.id}?ok=creada`);
+  redirect(`/admin/incidencias/${data as string}?ok=creada`);
 }
 
 export async function actualizarIncidencia(id: string, _previo: EstadoForm, fd: FormData): Promise<EstadoForm> {
@@ -71,7 +73,10 @@ export async function actualizarIncidencia(id: string, _previo: EstadoForm, fd: 
   if (!nuevas.ok) return { ok: false, mensaje: nuevas.mensaje, errores: { fotos: nuevas.mensaje }, valores: planoDeForm(fd) };
 
   // resuelta_en la maneja un trigger de la base según el estado.
-  const { error } = await supabase.from("incidencias").update({ ...parsed.data, fotos: [...previas, ...nuevas.paths] }).eq("id", id);
+  const { error } = await supabase.rpc("update_incident", {
+    p_incidencia_id: id, p_descripcion: parsed.data.descripcion, p_prioridad: parsed.data.prioridad, p_estado: parsed.data.estado,
+    p_fotos: [...previas, ...nuevas.paths],
+  });
   if (error) {
     await Promise.all(nuevas.paths.map((p) => borrarArchivo(supabase, BUCKET, p)));
     return estadoDb(error, fd);
@@ -88,10 +93,13 @@ export async function quitarFoto(id: string, fd: FormData): Promise<void> {
   const path = fd.get("path");
   if (!idValido(id) || typeof path !== "string") return;
   const supabase = await createClient();
-  const { data: actual } = await supabase.from("incidencias").select("fotos").eq("id", id).maybeSingle();
+  const { data: actual } = await supabase.from("incidencias").select("descripcion, prioridad, estado, fotos").eq("id", id).maybeSingle();
   const fotos: string[] = actual?.fotos ?? [];
-  if (!fotos.includes(path)) return;
-  const { error } = await supabase.from("incidencias").update({ fotos: fotos.filter((f) => f !== path) }).eq("id", id);
+  if (!actual || !fotos.includes(path)) return;
+  const { error } = await supabase.rpc("update_incident", {
+    p_incidencia_id: id, p_descripcion: actual.descripcion, p_prioridad: actual.prioridad, p_estado: actual.estado,
+    p_fotos: fotos.filter((f) => f !== path),
+  });
   if (!error) await borrarArchivo(supabase, BUCKET, path);
   revalidatePath(`/admin/incidencias/${id}`);
 }
@@ -101,7 +109,7 @@ export async function eliminarIncidencia(id: string, _previo: EstadoForm, fd: Fo
   if (!idValido(id)) return { ok: false, mensaje: "Incidencia no válida." };
   const supabase = await createClient();
   const { data: actual } = await supabase.from("incidencias").select("fotos").eq("id", id).maybeSingle();
-  const { error } = await supabase.from("incidencias").delete().eq("id", id);
+  const { error } = await supabase.rpc("delete_incident", { p_incidencia_id: id });
   if (error) return estadoDb(error, fd, "eliminar");
   await Promise.all((actual?.fotos ?? []).map((p: string) => borrarArchivo(supabase, BUCKET, p)));
   revalidatePath("/admin/incidencias");

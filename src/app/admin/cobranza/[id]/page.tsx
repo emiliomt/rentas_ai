@@ -18,7 +18,7 @@ export const metadata = { title: "Cargo" };
 
 type Pago = { id: string; monto: number; fecha: string; metodo: string; comprobante_path: string | null; liquidacion_id: string | null };
 type Fila = Omit<CargoBase, "pagos"> & {
-  periodo: string; contrato_id: string; pagos: Pago[];
+  periodo: string; contrato_id: string; recordatorios_enviados: number; pagos: Pago[];
   contratos: {
     unidad_id: string;
     unidades: { identificador: string; propiedades: { nombre: string } | { nombre: string }[] | null } | null;
@@ -32,7 +32,7 @@ export default async function CargoPage({ params, searchParams }: { params: Prom
   const supabase = await createClient();
   const { data } = await supabase
     .from("cargos")
-    .select("id, periodo, monto, vence, estado, contrato_id, pagos(id, monto, fecha, metodo, comprobante_path, liquidacion_id), contratos(unidad_id, unidades(identificador, propiedades(nombre)), inquilinos(nombre, telefono))")
+    .select("id, periodo, monto, vence, estado, contrato_id, recordatorios_enviados, pagos(id, monto, fecha, metodo, comprobante_path, liquidacion_id), contratos(unidad_id, unidades(identificador, propiedades(nombre)), inquilinos(nombre, telefono))")
     .eq("id", id).maybeSingle();
   if (!data) notFound();
   const c = data as unknown as Fila;
@@ -62,6 +62,7 @@ export default async function CargoPage({ params, searchParams }: { params: Prom
           <dt className="text-stone-500">Vence</dt><dd className="text-right">{formatFecha(c.vence)}{c.estado === "vencido" ? ` · ${diasAtraso(c.vence, hoy)} d de atraso` : ""}</dd>
           <dt className="text-stone-500">Monto</dt><dd className="text-right">{formatMXN(Number(c.monto))}</dd>
           <dt className="text-stone-500">Pagado</dt><dd className="text-right">{formatMXN(pagadoCentavos(c) / 100)}</dd>
+          <dt className="text-stone-500">Recordatorios enviados</dt><dd className="text-right">{c.recordatorios_enviados ?? 0}</dd>
           <dt className="font-medium">Saldo</dt><dd className="text-right text-base font-semibold">{formatMXN(saldo / 100)}</dd>
         </dl>
         <Link href={`/admin/contratos/${c.contrato_id}`} className="mt-3 inline-block text-sm text-anzu-700 underline">Ver contrato</Link>
@@ -93,7 +94,7 @@ export default async function CargoPage({ params, searchParams }: { params: Prom
         <h2 className="mb-3 font-semibold">Registrar pago</h2>
         {saldo <= 0 ? <p className="rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">Este cargo está pagado por completo.</p> : (
           <FormularioCrud campos={camposPago(hoy)} guardar="Registrar pago" cancelarHref={`/admin/cobranza?mes=${c.periodo.slice(0, 7)}`}
-            valores={{ monto: (saldo / 100).toFixed(2), fecha: hoy, metodo: "transferencia" }}
+            valores={{ monto: (saldo / 100).toFixed(2), fecha: hoy, metodo: "spei" }}
             accion={registrarPago.bind(null, c.id)} />
         )}
       </section>

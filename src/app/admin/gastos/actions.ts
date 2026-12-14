@@ -26,7 +26,10 @@ export async function crearGasto(_previo: EstadoForm, fd: FormData): Promise<Est
     if (!r.ok) return { ok: false, mensaje: r.mensaje, errores: { comprobante: r.mensaje }, valores: planoDeForm(fd) };
     path = r.path;
   }
-  const { error } = await supabase.from("gastos").insert({ ...parsed.data, comprobante_path: path });
+  const { error } = await supabase.rpc("register_expense", {
+    p_unidad_id: parsed.data.unidad_id, p_concepto: parsed.data.concepto, p_categoria: parsed.data.categoria, p_monto: parsed.data.monto,
+    p_fecha: parsed.data.fecha, p_proveedor: parsed.data.proveedor, p_cobrar: parsed.data.cobrar_a_propietario, p_comprobante_path: path,
+  });
   if (error) {
     await borrarArchivo(supabase, "comprobantes", path);
     return estadoDb(error, fd);
@@ -53,7 +56,10 @@ export async function actualizarGasto(id: string, _previo: EstadoForm, fd: FormD
     if (!r.ok) return { ok: false, mensaje: r.mensaje, errores: { comprobante: r.mensaje }, valores: planoDeForm(fd) };
     nuevoPath = r.path;
   }
-  const { error } = await supabase.from("gastos").update({ ...parsed.data, ...(nuevoPath ? { comprobante_path: nuevoPath } : {}) }).eq("id", id);
+  const { error } = await supabase.rpc("update_expense", {
+    p_gasto_id: id, p_concepto: parsed.data.concepto, p_categoria: parsed.data.categoria, p_monto: parsed.data.monto, p_fecha: parsed.data.fecha,
+    p_proveedor: parsed.data.proveedor, p_cobrar: parsed.data.cobrar_a_propietario, p_comprobante_path: nuevoPath ?? null, // null = conservar
+  });
   if (error) {
     await borrarArchivo(supabase, "comprobantes", nuevoPath);
     return estadoDb(error, fd);
@@ -69,7 +75,7 @@ export async function eliminarGasto(id: string, _previo: EstadoForm, fd: FormDat
   if (!idValido(id)) return { ok: false, mensaje: "Gasto no válido." };
   const supabase = await createClient();
   const { data: actual } = await supabase.from("gastos").select("comprobante_path").eq("id", id).maybeSingle();
-  const { error } = await supabase.from("gastos").delete().eq("id", id);
+  const { error } = await supabase.rpc("delete_expense", { p_gasto_id: id });
   if (error) return estadoDb(error, fd, "eliminar");
   await borrarArchivo(supabase, "comprobantes", actual?.comprobante_path);
   revalidatePath("/admin/gastos");

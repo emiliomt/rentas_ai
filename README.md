@@ -53,7 +53,7 @@ cp .env.example .env.local      # llena las llaves con la salida de `supabase st
 npm run dev                     # http://localhost:3000
 ```
 
-Usuarios del seed (contraseña `demo-anzu-2026`; **solo local**): `admin@demo.anzu.test`, `maria.garza@demo.anzu.test` (propietaria, 5 %), `jorge.salinas@demo.anzu.test` (propietario, 4.5 %).
+Usuarios del seed (contraseña `demo-anzu-2026`; **solo local**): `admin@demo.anzu.test`, `maria.garza@demo.anzu.test` (propietaria, 5 %), `jorge.salinas@demo.anzu.test` (propietario, 4.5 %), `laura.cantu@demo.anzu.test` (propietaria). 3 propietarios y 8 unidades; `Casa B` (Saltillo) queda vacía para la colocación de la Fase 5.
 Todos los datos del seed llevan el prefijo `[FICTICIO]`; las fechas son relativas a hoy (3 meses de cargos, un moroso, un pago parcial vencido, un contrato por vencer y liquidaciones de hace 2 meses).
 
 Sin Docker puedes probar la base con un Postgres desechable (simula roles/auth/storage de Supabase): `npm run test:db`.
@@ -81,12 +81,20 @@ Las llaves nuevas (`sb_…`) y las clásicas (JWT) funcionan por igual.
 20260101000007_storage_propietario.sql  el propietario solo lee comprobantes de GASTOS y fotos de incidencias
 20260101000008_service_role.sql         privilegios explícitos de service_role
 20260101000009_datos_pago.sql           datos de pago para los recordatorios (configuración)
+20260101000010_action_log_y_agent.sql   action_log (append-only), action_minutes, log_action(), rol de BD `agent`
+20260101000011_metodo_pago_spei.sql     método de pago `transferencia` → `spei`; nuevo valor `otro`
+20260101000012_campos_inquilino_y_cargo.sql  datos de evaluación del inquilino; cargos.recordatorios_enviados
+20260101000013_operaciones_rpc.sql      funciones (RPC) que hacen TODA la escritura de dinero/estados; se revoca el DML directo
 ```
+
+**Regla de oro:** pagos, cargos, gastos, incidencias, liquidaciones y recordatorios **solo se modifican con funciones** (`register_payment`, `generate_charges`, `register_expense`, `create_incident`, …). Nadie (ni `authenticated` ni `service_role`) puede hacer `insert/update/delete` directo. La app y n8n las llaman igual (RPC), y cada llamada deja una fila en `action_log` (quién, qué, minutos, payload). Si necesitas corregir datos a mano en el SQL Editor, usa esas funciones.
+
+**Rol `agent` (para n8n).** La migración 10 crea el rol `agent` **sin contraseña** y sin acceso a tablas; solo puede ejecutar funciones de una lista explícita (hoy: `create_incident`). Defínele la contraseña **fuera del repo**, en el SQL Editor: `alter role agent password '<larga y aleatoria>';` y conecta n8n directo a Postgres (pooler: usuario `agent.<ref-del-proyecto>`). **No uses la llave `service_role` en n8n.**
 
 **Cómo aplicarlas**
 - **Local (CLI):** `supabase db reset` (incluye el seed).
 - **Proyecto en la nube, con CLI:** `supabase link --project-ref <ref>` y `supabase db push`.
-- **Proyecto en la nube, sin CLI:** pega **todo** [`supabase/aplicar-en-sql-editor.sql`](supabase/aplicar-en-sql-editor.sql) en *Supabase → SQL Editor* y ejecútalo **una sola vez** en un proyecto vacío. Va en una transacción: si algo falla, no se aplica nada. Se regenera con `npm run db:bundle` (una prueba falla si se desactualiza).
+- **Proyecto en la nube, sin CLI:** pega **todo** [`supabase/aplicar-en-sql-editor.sql`](supabase/aplicar-en-sql-editor.sql) en *Supabase → SQL Editor* y ejecútalo **una sola vez** en un proyecto vacío. Cada migración va en su propia transacción: si una falla, vuelve a ejecutar desde esa migración (las anteriores ya quedaron aplicadas). Se regenera con `npm run db:bundle` (una prueba falla si se desactualiza).
 - **Nunca ejecutes `seed.sql` en producción**: crea usuarios con contraseña conocida.
 
 **Actualizar la base de datos cuando salgan migraciones nuevas.** El archivo `aplicar-en-sql-editor.sql` es solo para un proyecto **vacío**; si ya lo aplicaste y después se agrega una migración, **no lo vuelvas a pegar** (falla con «already exists» y no cambia nada). Aplica únicamente el archivo nuevo:
@@ -216,7 +224,7 @@ neto = rentas cobradas − comisión − gastos atribuibles + saldo anterior
 ```bash
 npm test               # unitarias (Vitest): cálculo de liquidaciones, generación de cargos, recordatorios, validaciones, acceso, PDF…
 npm run typecheck
-npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS, triggers, cierre atómico; aplica migraciones Y el paquete único
+npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql); aplica migraciones Y el paquete único
 ```
 **Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
 Para correrlas: `npm run build`, levantar `node scripts/smoke/mock-supabase.mjs` (reiníciala entre suites) y `next start -p 3111` con `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY` de relleno y `CRON_SECRET=secreto-de-prueba-0123456789abcdef`; luego `node scripts/smoke/<suite>.cjs <carpeta-de-capturas>`.

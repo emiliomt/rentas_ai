@@ -43,7 +43,7 @@ export async function ejecutarDiario(admin: ReturnType<typeof createAdminClient>
     if (count === 0) objetivo = { periodo: mes, motivo: "mes-sin-cargos" };
   }
 
-  const generacion = objetivo ? { ...(await generarCargos(admin, objetivo.periodo)), motivo: objetivo.motivo } : null;
+  const generacion = objetivo ? { ...(await generarCargos(admin, objetivo.periodo, "cron-diario")), motivo: objetivo.motivo } : null;
   const vencidos = await actualizarVencidos(admin);
   const resumen: ResumenDiario = { ok: (generacion?.ok ?? true) && vencidos.ok, fecha: hoy, generacion, vencidos };
   console.log(JSON.stringify({ evento: "cron-diario", ...resumen }));

@@ -11,12 +11,12 @@ import { hoyMx } from "@/lib/dates";
 import { saldoCentavos } from "@/domain/cobranza";
 import { generarCargos } from "@/lib/cargos";
 import { periodoValido } from "@/lib/liquidaciones";
-import { aCentavos } from "@/lib/money";
-import { cargoSchema } from "@/lib/validation/operacion";
 import { createClient } from "@/lib/supabase/server";
-import { pagoSchema } from "@/lib/validation/operacion";
+import { cargoSchema, pagoSchema } from "@/lib/validation/operacion";
 
 const idValido = (id: string) => z.guid().safeParse(id).success;
+
+// Todo lo que cambia dinero o estados pasa por funciones de Postgres (RPC): validan, aplican y dejan registro en action_log.
 
 export async function registrarPago(cargoId: string, _previo: EstadoForm, fd: FormData): Promise<EstadoForm> {
   await requireAdmin();
@@ -42,8 +42,9 @@ export async function registrarPago(cargoId: string, _previo: EstadoForm, fd: Fo
     path = r.path;
   }
 
-  // registrado_por lo llena la base (auth.uid()); el estado del cargo lo recalcula el trigger.
-  const { error } = await supabase.from("pagos").insert({ cargo_id: cargoId, ...parsed.data, comprobante_path: path });
+  const { error } = await supabase.rpc("register_payment", {
+    p_cargo_id: cargoId, p_monto: parsed.data.monto, p_fecha: parsed.data.fecha, p_metodo: parsed.data.metodo, p_comprobante_path: path,
+  });
   if (error) {
     await borrarArchivo(supabase, "comprobantes", path);
     return estadoDb(error, fd);
@@ -58,16 +59,16 @@ export async function eliminarPago(cargoId: string, pagoId: string, _previo: Est
   if (!idValido(cargoId) || !idValido(pagoId)) return { ok: false, mensaje: "Pago no válido." };
   const supabase = await createClient();
   const { data: pago } = await supabase.from("pagos").select("comprobante_path").eq("id", pagoId).eq("cargo_id", cargoId).maybeSingle();
-  const { data, error } = await supabase.from("pagos").delete().eq("id", pagoId).eq("cargo_id", cargoId).select("id");
+  if (!pago) return { ok: false, mensaje: "El pago ya no existe." };
+  const { error } = await supabase.rpc("delete_payment", { p_pago_id: pagoId });
   if (error) return estadoDb(error, fd, "eliminar");
-  if (!data?.length) return { ok: false, mensaje: "El pago ya no existe." };
-  await borrarArchivo(supabase, "comprobantes", pago?.comprobante_path);
+  await borrarArchivo(supabase, "comprobantes", pago.comprobante_path);
   revalidatePath("/admin/cobranza");
   revalidatePath("/admin");
   redirect(`/admin/cobranza/${cargoId}?ok=pago-eliminado`);
 }
 
-/** Boton «Generar cargos» de Cobranza: misma funcion que el cron, con la sesion del admin. Idempotente. */
+/** Botón «Generar cargos» de Cobranza: misma función de Postgres que el cron, con la sesión del admin. Idempotente. */
 export async function generarCargosDelMes(periodo: string): Promise<void> {
   await requireAdmin();
   const mes = periodoValido(periodo);
@@ -79,7 +80,7 @@ export async function generarCargosDelMes(periodo: string): Promise<void> {
   redirect(r.ok ? `${base}&ok=generados&n=${r.creados}&e=${r.yaExistian}&o=${r.omitidos}` : `${base}&err=generar`);
 }
 
-/** Ajuste puntual de un cargo (prorrateo o descuento acordado). El monto no puede quedar por debajo de lo ya pagado. */
+/** Ajuste puntual de un cargo (prorrateo o descuento acordado). La función impide bajar el monto de lo ya pagado. */
 export async function actualizarCargo(cargoId: string, _previo: EstadoForm, fd: FormData): Promise<EstadoForm> {
   await requireAdmin();
   if (!idValido(cargoId)) return { ok: false, mensaje: "Cargo no válido." };
@@ -87,18 +88,14 @@ export async function actualizarCargo(cargoId: string, _previo: EstadoForm, fd: 
   if (!parsed.success) return estadoDesdeZod(parsed.error, fd);
 
   const supabase = await createClient();
-  const { data: cargo } = await supabase.from("cargos").select("id, pagos(monto)").eq("id", cargoId).maybeSingle();
-  if (!cargo) return { ok: false, mensaje: "El cargo ya no existe.", valores: planoDeForm(fd) };
-  const pagado = ((cargo.pagos ?? []) as { monto: number }[]).reduce((s, p) => s + aCentavos(p.monto), 0);
-  if (aCentavos(parsed.data.monto) < pagado) {
-    return {
-      ok: false, mensaje: "Revisa los campos marcados.",
-      errores: { monto: `Ya se pagó más que eso: el monto no puede ser menor a $${(pagado / 100).toFixed(2)}` },
-      valores: planoDeForm(fd),
-    };
+  const { error } = await supabase.rpc("update_charge", { p_cargo_id: cargoId, p_monto: parsed.data.monto, p_vence: parsed.data.vence });
+  if (error) {
+    // «Ya se pagó más que eso…» se muestra junto al campo monto.
+    if (error.code === "P0001" && error.message.startsWith("Ya se pagó")) {
+      return { ok: false, mensaje: "Revisa los campos marcados.", errores: { monto: error.message }, valores: planoDeForm(fd) };
+    }
+    return estadoDb(error, fd);
   }
-  const { error } = await supabase.from("cargos").update(parsed.data).eq("id", cargoId); // el trigger recalcula el estado
-  if (error) return estadoDb(error, fd);
   revalidatePath("/admin/cobranza");
   revalidatePath(`/admin/cobranza/${cargoId}`);
   revalidatePath("/admin");
@@ -109,12 +106,8 @@ export async function eliminarCargo(cargoId: string, periodo: string, _previo: E
   await requireAdmin();
   if (!idValido(cargoId)) return { ok: false, mensaje: "Cargo no válido." };
   const supabase = await createClient();
-  const { error } = await supabase.from("cargos").delete().eq("id", cargoId);
-  if (error) {
-    const e = estadoDb(error, fd, "eliminar");
-    if (error.code === "23503") e.mensaje = "Este cargo ya tiene pagos y no se puede eliminar. Quita primero los pagos.";
-    return e;
-  }
+  const { error } = await supabase.rpc("delete_charge", { p_cargo_id: cargoId });
+  if (error) return estadoDb(error, fd, "eliminar");
   revalidatePath("/admin/cobranza");
   revalidatePath("/admin");
   redirect(`/admin/cobranza?mes=${periodo.slice(0, 7)}`);

@@ -60,9 +60,8 @@ export async function eliminarBorrador(id: string, _previo: EstadoForm, fd: Form
   await requireAdmin();
   if (!idValido(id)) return { ok: false, mensaje: "Liquidación no válida." };
   const supabase = await createClient();
-  const { data, error } = await supabase.from("liquidaciones").delete().eq("id", id).eq("estado", "borrador").select("id");
+  const { error } = await supabase.rpc("delete_settlement_draft", { p_liquidacion_id: id });
   if (error) return estadoDb(error, fd, "eliminar");
-  if (!data?.length) return { ok: false, mensaje: "Solo se pueden eliminar borradores." };
   revalidatePath("/admin/liquidaciones");
   redirect("/admin/liquidaciones");
 }

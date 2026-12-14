@@ -50,6 +50,8 @@ export function mensajeDeDb(error: ErrorDb, contexto: "guardar" | "eliminar"): s
     console.error("[db] esquema desactualizado:", error.code, msg);
     return MENSAJE_ESQUEMA;
   }
+  // Errores que lanzan nuestras funciones de Postgres (errcode P0001): están redactados para la persona operadora.
+  if (error.code === "P0001") return msg;
   if (error.code === "23505") {
     const restriccion = Object.keys(UNICOS).find((k) => msg.includes(k));
     return restriccion ? (UNICOS[restriccion] as string) : "Ya existe un registro con esos datos.";

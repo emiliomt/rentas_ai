@@ -85,17 +85,13 @@ export async function generarBorrador(supabase: SupabaseClient, propietarioId: s
   if (error) return { ok: false, codigo: "db" };
   if (sinMovimientos(r) && !existente) return { ok: false, codigo: "sin-movimientos" };
 
-  const fila = {
-    rentas_cobradas: r.rentasCobradas, comision_pct: r.comisionPct, comision: r.comision, gastos: r.gastos,
-    saldo_anterior: r.saldoAnterior, neto: r.neto,
-  };
-  if (existente) {
-    const { error: e } = await supabase.from("liquidaciones").update(fila).eq("id", existente.id).eq("estado", "borrador");
-    return e ? { ok: false, codigo: "db" } : { ok: true, id: existente.id as string };
-  }
-  const { data, error: e } = await supabase.from("liquidaciones")
-    .insert({ propietario_id: propietarioId, periodo, ...fila, estado: "borrador" }).select("id").single();
-  return e || !data ? { ok: false, codigo: "db" } : { ok: true, id: data.id as string };
+  // Crea o actualiza el borrador y deja registro en action_log (función de Postgres; en la Fase 3 el cálculo también pasa a SQL).
+  const { data, error: e } = await supabase.rpc("save_settlement_draft", {
+    p_propietario_id: propietarioId, p_periodo: periodo, p_rentas_cobradas: r.rentasCobradas, p_comision_pct: r.comisionPct,
+    p_comision: r.comision, p_gastos: r.gastos, p_saldo_anterior: r.saldoAnterior, p_neto: r.neto,
+  });
+  if (e || !data) console.error("[liquidaciones] save_settlement_draft falló", e?.code, e?.message);
+  return e || !data ? { ok: false, codigo: "db" } : { ok: true, id: data as string };
 }
 
 export type EstadoCuenta = {

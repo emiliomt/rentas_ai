@@ -97,7 +97,7 @@ describe("capitalizar", () => {
 
 describe("pagoSchema", () => {
   const s = pagoSchema({ saldoCentavos: 850_000, hoy: "2026-12-01" });
-  const ok = { monto: "8,500.00", fecha: "2026-12-01", metodo: "transferencia" };
+  const ok = { monto: "8,500.00", fecha: "2026-12-01", metodo: "spei" };
   it("acepta el saldo exacto y rechaza excederlo por un centavo", () => {
     expect(s.safeParse(ok).success).toBe(true);
     const r = s.safeParse({ ...ok, monto: "8500.01" });

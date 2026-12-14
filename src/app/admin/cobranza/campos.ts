@@ -3,7 +3,7 @@ import type { EstadoCargo } from "@/domain/cobranza";
 
 export const ETIQUETA_CARGO: Record<EstadoCargo, string> = { pendiente: "Pendiente", pagado: "Pagado", parcial: "Parcial", vencido: "Vencido" };
 export const TONO_CARGO: Record<EstadoCargo, "gris" | "verde" | "ambar" | "rojo"> = { pendiente: "gris", pagado: "verde", parcial: "ambar", vencido: "rojo" };
-export const ETIQUETA_METODO: Record<string, string> = { transferencia: "Transferencia", efectivo: "Efectivo", deposito: "Depósito" };
+export const ETIQUETA_METODO: Record<string, string> = { spei: "SPEI", efectivo: "Efectivo", deposito: "Depósito", otro: "Otro" };
 
 export const camposPago = (hoy: string): Campo[] => [
   { nombre: "monto", etiqueta: "Monto (MXN)", tipo: "text", inputMode: "decimal", requerido: true, mitad: true, ayuda: "Por defecto, el saldo pendiente." },

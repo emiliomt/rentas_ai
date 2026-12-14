@@ -53,9 +53,36 @@ describe("otras entidades", () => {
     expect(unidadSchema.safeParse(base).success).toBe(true);
   });
   it("inquilino: correo y teléfono opcionales", () => {
-    expect(inquilinoSchema.parse({ nombre: "Luis", telefono: "", email: "", aval_texto: "" }))
-      .toEqual({ nombre: "Luis", telefono: null, email: null, aval_texto: null });
+    expect(inquilinoSchema.parse({ nombre: "Luis", telefono: "", email: "", aval_texto: "" })).toEqual({
+      nombre: "Luis", telefono: null, email: null, aval_texto: null, ingreso_mensual_declarado: null, ingreso_verificado: false,
+      empleador: null, antiguedad_meses: null, buro_resultado: null, referencias: [],
+    });
     expect(inquilinoSchema.safeParse({ nombre: "Luis", telefono: "abc" }).success).toBe(false);
+  });
+});
+
+describe("inquilino: datos de evaluación", () => {
+  const base = { nombre: "Luis", ingreso_mensual_declarado: "28,000.50", ingreso_verificado: "on", empleador: " Manufacturas SA ", antiguedad_meses: "36", buro_resultado: "sin_atrasos" };
+  it("convierte ingreso, antigüedad y buró; arma el arreglo de referencias solo con las capturadas", () => {
+    const r = inquilinoSchema.parse({ ...base, ref1_nombre: "Pedro", ref1_telefono: "81 1111 2222", ref1_relacion: "Familiar" });
+    expect(r).toMatchObject({ ingreso_mensual_declarado: 28000.5, ingreso_verificado: true, empleador: "Manufacturas SA", antiguedad_meses: 36, buro_resultado: "sin_atrasos" });
+    expect(r.referencias).toEqual([{ nombre: "Pedro", telefono: "81 1111 2222", relacion: "Familiar" }]);
+    expect("ref1_nombre" in r).toBe(false);
+  });
+  it("dos referencias, en orden", () => {
+    const r = inquilinoSchema.parse({ ...base, ref1_nombre: "A", ref1_telefono: "8100000001", ref2_nombre: "B", ref2_telefono: "8100000002" });
+    expect(r.referencias.map((x) => x.nombre)).toEqual(["A", "B"]);
+  });
+  it("ingreso verificado exige ingreso; una referencia incompleta se rechaza", () => {
+    expect(inquilinoSchema.safeParse({ nombre: "Luis", ingreso_verificado: "on" }).success).toBe(false);
+    const r = inquilinoSchema.safeParse({ nombre: "Luis", ref1_nombre: "Pedro" });
+    expect(r.success).toBe(false);
+    expect(r.error!.issues.map((i) => i.path[0])).toContain("ref1_telefono");
+  });
+  it("rechaza ingreso negativo, antigüedad absurda y buró inventado", () => {
+    expect(inquilinoSchema.safeParse({ nombre: "L", ingreso_mensual_declarado: "-1" }).success).toBe(false);
+    expect(inquilinoSchema.safeParse({ nombre: "L", antiguedad_meses: "1201" }).success).toBe(false);
+    expect(inquilinoSchema.safeParse({ nombre: "L", buro_resultado: "excelente" }).success).toBe(false);
   });
 });
 
@@ -117,6 +144,10 @@ describe("crud helpers", () => {
     expect(esErrorDeEsquema({ code: "23505" })).toBe(false);
     expect(esErrorDeEsquema({})).toBe(false);
     expect(mensajeDeDb({ code: "XX000", message: "x" }, "guardar")).toContain("error inesperado");
+  });
+  it("los mensajes de nuestras funciones (P0001) se muestran tal cual", () => {
+    expect(mensajeDeDb({ code: "P0001", message: "La fecha del pago no puede ser futura" }, "guardar")).toBe("La fecha del pago no puede ser futura");
+    expect(mensajeDeDb({ code: "P0001", message: "Ya se pagó más que eso: el monto no puede ser menor a $500.00" }, "guardar")).toContain("$500.00");
   });
   it("traduce errores de Postgres", () => {
     expect(mensajeDeDb({ code: "23505", message: 'duplicate key value violates unique constraint "contratos_unidad_activo_uniq"' }, "guardar"))
