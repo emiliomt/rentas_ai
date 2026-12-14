@@ -8,6 +8,7 @@ const CENTINELAS = [
   { migracion: "20260101000006_liquidaciones", ruta: "v_pagos_liquidables?select=pago_id&limit=0" },
   { migracion: "20260101000009_datos_pago", ruta: "configuracion?select=datos_pago&limit=0" },
   { migracion: "20260101000012_campos_inquilino_y_cargo", ruta: "cargos?select=recordatorios_enviados&limit=0" },
+  { migracion: "20260101000014_rieles_de_cobro", ruta: "contratos?select=clabe_referencia&limit=0" },
 ];
 
 /**

@@ -65,6 +65,8 @@ Sin Docker puedes probar la base con un Postgres desechable (simula roles/auth/s
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | publishable key (`sb_publishable_…`) o `anon` | **siempre** |
 | `SUPABASE_SERVICE_ROLE_KEY` | secret key (`sb_secret_…`) o `service_role`. **Secreta**, solo servidor | crear accesos de propietarios, crons, `crear-admin`, diagnóstico completo en `/api/health` |
 | `CRON_SECRET` | cadena aleatoria de ≥ 16 caracteres | crons (sin ella quedan deshabilitados, HTTP 503) |
+| `PAYMENT_PROVIDER` | `mock` (por defecto; es el único implementado) | opcional |
+| `PAYMENT_WEBHOOK_SECRET` | cadena aleatoria de ≥ 16 caracteres. **Secreta** | recibir depósitos en `/api/webhooks/pagos` (sin ella el webhook responde 503) |
 | `APP_URL` | URL pública de la app | solo en el servicio de Railway Cron (`cron-llamar.mjs`) |
 
 Si falta o es inválida alguna obligatoria, **todas** las páginas muestran «Falta configurar la aplicación» (HTTP 503) con lo que falta, y el motivo queda en los logs.
@@ -85,6 +87,7 @@ Las llaves nuevas (`sb_…`) y las clásicas (JWT) funcionan por igual.
 20260101000011_metodo_pago_spei.sql     método de pago `transferencia` → `spei`; nuevo valor `otro`
 20260101000012_campos_inquilino_y_cargo.sql  datos de evaluación del inquilino; cargos.recordatorios_enviados
 20260101000013_operaciones_rpc.sql      funciones (RPC) que hacen TODA la escritura de dinero/estados; se revoca el DML directo
+20260101000014_rieles_de_cobro.sql      CLABE por contrato, webhook de pagos (conciliación en SQL), comprobantes por verificar, pagos pendientes
 ```
 
 **Regla de oro:** pagos, cargos, gastos, incidencias, liquidaciones y recordatorios **solo se modifican con funciones** (`register_payment`, `generate_charges`, `register_expense`, `create_incident`, …). Nadie (ni `authenticated` ni `service_role`) puede hacer `insert/update/delete` directo. La app y n8n las llaman igual (RPC), y cada llamada deja una fila en `action_log` (quién, qué, minutos, payload). Si necesitas corregir datos a mano en el SQL Editor, usa esas funciones.
@@ -173,20 +176,32 @@ Tres endpoints `POST` protegidos con `Authorization: Bearer $CRON_SECRET` (compa
 
 También se puede disparar a mano desde la app: botón **«Generar cargos»** en *Cobranza* (misma función que el cron, con la sesión del admin).
 
-**Reglas de la generación de cargos** (`src/domain/cargos-mensuales.ts`): solo contratos `activo`; el cargo vence el *día de pago* del mes; **se genera si ese vencimiento cae dentro de la vigencia** del contrato (inicio ≤ vence ≤ fin). Sin prorrateo: la renta es siempre mensual completa; un contrato que inicia después del día de pago no genera cargo ese mes (la primera renta suele cobrarse a la firma). Un cargo puntual se ajusta o elimina desde su detalle en *Cobranza*.
+**Reglas de la generación de cargos** (función de Postgres `generate_charges`, probada en `supabase/tests/funciones.sql`): solo contratos `activo`; el cargo vence el *día de pago* del mes; **se genera si ese vencimiento cae dentro de la vigencia** del contrato (inicio ≤ vence ≤ fin). Sin prorrateo: la renta es siempre mensual completa; un contrato que inicia después del día de pago no genera cargo ese mes (la primera renta suele cobrarse a la firma). Un cargo puntual se ajusta o elimina desde su detalle en *Cobranza*.
 
 **Recordatorios de cobranza** (`/admin/recordatorios`): lista diaria con el texto de WhatsApp ya armado. **El sistema NO envía mensajes**; la persona copia el texto o lo abre en WhatsApp (`wa.me`, con el número normalizado a 52 + 10 dígitos) y lo manda. Tipos:
 - **Aviso previo:** vence en exactamente N días (N configurable; 0 = sin aviso).
 - **Vence hoy.**
 - **Atrasados:** saldo pendiente tras el vencimiento, sin insistir a diario: al día 1, 3 y 7 de atraso y luego cada 7 días.
-Los textos son cordiales (sin amenazas ni recargos), usan el **saldo** (no el monto total si hubo pago parcial) e incluyen los datos de pago configurados. «Marcar enviado» deja constancia con la hora (y se puede deshacer).
+Los textos son cordiales (sin amenazas ni recargos), usan el **saldo** (no el monto total si hubo pago parcial) e incluyen la **CLABE del contrato** (si no tiene, los datos de pago de Configuración). «Marcar enviado» deja constancia con la hora (y se puede deshacer).
+
+## Rieles de cobro (Fase 2)
+- **CLABE por contrato:** cada contrato (borrador o activo) recibe una CLABE única (18 dígitos con dígito verificador) al crearse; se ve en su ficha y si falta hay botón «Generar CLABE». Solo cambia con `assign_clabe()`. Hoy la genera `MockPaymentProvider` (banco ficticio 999); un proveedor real implementa `PaymentProvider` (`src/services/pagos/proveedor.ts`: asignar CLABE, recibir webhook, consultar movimiento) y se activa con `PAYMENT_PROVIDER`.
+- **Webhook** `POST /api/webhooks/pagos`: JSON `{ "referencia": "…", "clabe": "…", "monto": 8500, "fecha": "AAAA-MM-DD", "metodo": "spei", "ordenante": "…" }` con la cabecera `x-anzu-signature: sha256=<HMAC-SHA256 del cuerpo con PAYMENT_WEBHOOK_SECRET>`. Firma incorrecta → 401; datos inválidos → 400; sin secreto → 503. La conciliación la hace Postgres (`receive_payment_webhook`): **idempotente por `referencia`**; aplica el depósito a los cargos abiertos del contrato (el más antiguo primero) → `conciliado` o `parcial` (el cargo queda `parcial`/`vencido`, según su fecha); si no hay contrato activo con esa CLABE (**sin match**) o sobra dinero (**excedente**) no se inventa ningún pago: queda un **pendiente de conciliación**. Responde 200 en esos casos (reintentar no sirve).
+- **Comprobantes por verificar:** en el detalle de un cargo, «Registrar comprobante para verificar» (efectivo, foto de transferencia). Queda **por verificar** y el cargo no cambia. En *Cobranza → Pagos pendientes* una persona pulsa **Confirmar pago** (se crea el pago) o **Rechazar** (con motivo). Quién decidió queda en `action_log` (`approved_by`); el sistema y los agentes no pueden confirmar ni rechazar.
+- **Pagos por conciliar:** se aplican a un cargo o se descartan con motivo, también con registro en `action_log`.
+- **Simulador (mock):** *Cobranza → Simular depósito* prueba un SPEI exacto, uno parcial, uno de más, uno a una CLABE inexistente y la idempotencia, por el mismo camino que el webhook. Con `curl`:
+  ```bash
+  CUERPO='{"referencia":"PRUEBA-1","clabe":"<CLABE del contrato>","monto":8500}'
+  FIRMA="sha256=$(printf '%s' "$CUERPO" | openssl dgst -sha256 -hmac "$PAYMENT_WEBHOOK_SECRET" -hex | sed 's/^.* //')"
+  curl -X POST "$APP_URL/api/webhooks/pagos" -H "x-anzu-signature: $FIRMA" -d "$CUERPO"
+  ```
 
 **Configuración** (`/admin/configuracion`): días de gracia (0–60), aviso previo (0–30), comisión por defecto y datos de pago. Al cambiar los días de gracia se recalculan los estados de inmediato.
 
 ## Qué hace cada pantalla
 **Admin**
 - **Resumen:** rentas del mes esperadas vs cobradas, morosos con días de atraso, contratos que vencen en 60 días (y los ya vencidos aún «activos»), unidades vacías e incidencias abiertas.
-- **Cobranza:** cargos por mes con filtros y totales; registrar un pago con comprobante (foto/PDF; no puede exceder el saldo ni ser futuro); ajustar/eliminar un cargo; generar cargos del mes.
+- **Cobranza:** cargos por mes con filtros y totales (aviso de comprobantes por verificar y pagos por conciliar, simulador de depósitos); registrar un pago con comprobante (foto/PDF; no puede exceder el saldo ni ser futuro); ajustar/eliminar un cargo; generar cargos del mes.
 - **Gastos:** alta rápida pensada para el celular (cámara o galería), categoría, proveedor y «se cobra al propietario»; solo lectura una vez liquidado.
 - **Incidencias:** alta con hasta 5 fotos por envío (10 en total), prioridad y seguimiento de estado.
 - **Liquidaciones:** por mes y propietario; calcular, recalcular, marcar pagada, estado de cuenta en PDF.
@@ -224,9 +239,9 @@ neto = rentas cobradas − comisión − gastos atribuibles + saldo anterior
 ```bash
 npm test               # unitarias (Vitest): cálculo de liquidaciones, generación de cargos, recordatorios, validaciones, acceso, PDF…
 npm run typecheck
-npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql); aplica migraciones Y el paquete único
+npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql), rieles de cobro (rieles.sql); aplica migraciones Y el paquete único
 ```
-**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
+**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-rieles.cjs` (arráncala con `PAYMENT_WEBHOOK_SECRET=secreto-webhook-0123456789abcdef`), `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
 Para correrlas: `npm run build`, levantar `node scripts/smoke/mock-supabase.mjs` (reiníciala entre suites) y `next start -p 3111` con `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY` de relleno y `CRON_SECRET=secreto-de-prueba-0123456789abcdef`; luego `node scripts/smoke/<suite>.cjs <carpeta-de-capturas>`.
 Son un simulador: **no** ejercen RLS ni Postgres reales (eso lo cubre `test:db`) ni sustituyen probar contra Supabase de verdad.
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cabecerasApi, estadoConfig, paginaConfigRota } from "./config";
 
-const bueno = { NEXT_PUBLIC_SUPABASE_URL: "https://abc.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon", SUPABASE_SERVICE_ROLE_KEY: "svc", CRON_SECRET: "x".repeat(32) };
+const bueno = { NEXT_PUBLIC_SUPABASE_URL: "https://abc.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon", SUPABASE_SERVICE_ROLE_KEY: "svc", CRON_SECRET: "x".repeat(32), PAYMENT_WEBHOOK_SECRET: "y".repeat(32) };
 
 describe("estadoConfig", () => {
   it("configuración completa", () => {
@@ -11,7 +11,16 @@ describe("estadoConfig", () => {
     const c = estadoConfig({});
     expect(c.ok).toBe(false);
     expect(c.faltantes).toEqual(["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY"]);
-    expect(c.advertencias).toHaveLength(2);
+    expect(c.advertencias).toHaveLength(3);
+  });
+  it("sin PAYMENT_WEBHOOK_SECRET (o muy corta) solo advierte: el webhook de pagos queda deshabilitado", () => {
+    const { PAYMENT_WEBHOOK_SECRET: _omitida, ...sin } = bueno;
+    void _omitida;
+    for (const env of [sin, { ...sin, PAYMENT_WEBHOOK_SECRET: "corta" }]) {
+      const c = estadoConfig(env);
+      expect(c.ok).toBe(true);
+      expect(c.advertencias.join(" ")).toMatch(/PAYMENT_WEBHOOK_SECRET/);
+    }
   });
   it("URL sin esquema o mal escrita es inválida", () => {
     for (const url of ["abc.supabase.co", "supabase", "ftp://x.co", "   "]) {

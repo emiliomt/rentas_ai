@@ -10,9 +10,9 @@ import { un } from "@/lib/consultas";
 import { capitalizar, formatFecha, formatPeriodo, hoyMx } from "@/lib/dates";
 import { formatMXN } from "@/lib/money";
 import { createClient } from "@/lib/supabase/server";
-import { actualizarCargo, eliminarCargo, eliminarPago, registrarPago } from "../actions";
+import { actualizarCargo, eliminarCargo, eliminarPago, registrarComprobante, registrarPago } from "../actions";
 import type { Campo } from "@/components/crud/tipos";
-import { camposPago, ETIQUETA_CARGO, ETIQUETA_METODO, TONO_CARGO } from "../campos";
+import { camposComprobante, camposPago, ETIQUETA_CARGO, ETIQUETA_METODO, TONO_CARGO } from "../campos";
 
 export const metadata = { title: "Cargo" };
 
@@ -43,11 +43,13 @@ export default async function CargoPage({ params, searchParams }: { params: Prom
   const urls = await Promise.all(pagos.map((p) => urlFirmada(supabase, "comprobantes", p.comprobante_path)));
   const u = c.contratos?.unidades;
   const inquilino = un(c.contratos?.inquilinos);
+  const { data: porVerificar } = await supabase.from("pagos_pendientes").select("id, monto, fecha, metodo, nota")
+    .eq("cargo_id", id).eq("tipo", "comprobante").eq("estado", "pendiente").order("created_at");
 
   return (
     <div className="max-w-2xl">
       <Encabezado titulo={`${un(u?.propiedades)?.nombre ?? "—"} · ${u?.identificador ?? "—"}`} volverHref={`/admin/cobranza?mes=${c.periodo.slice(0, 7)}`} />
-      <Flash clave={ok} mensajes={{ pago: "Pago registrado.", "pago-eliminado": "Pago eliminado." }} />
+      <Flash clave={ok} mensajes={{ pago: "Pago registrado.", "pago-eliminado": "Pago eliminado.", comprobante: "Comprobante registrado: queda por verificar en Cobranza → Por verificar." }} />
 
       <section className="rounded-xl border border-stone-200 bg-white p-4">
         <div className="flex items-start justify-between gap-3">
@@ -90,6 +92,16 @@ export default async function CargoPage({ params, searchParams }: { params: Prom
         )}
       </section>
 
+      {porVerificar && porVerificar.length > 0 ? (
+        <section className="mt-6 rounded-xl border border-amber-300 bg-amber-50 p-4">
+          <h2 className="font-semibold text-amber-900">Por verificar</h2>
+          <ul className="mt-2 space-y-1 text-sm text-amber-900">
+            {porVerificar.map((p) => <li key={p.id}>{formatMXN(Number(p.monto))} · {ETIQUETA_METODO[p.metodo] ?? p.metodo} · {formatFecha(p.fecha)}{p.nota ? ` · ${p.nota}` : ""}</li>)}
+          </ul>
+          <Link href="/admin/cobranza/pendientes" className="mt-2 inline-block text-sm text-anzu-700 underline">Confirmar o rechazar</Link>
+        </section>
+      ) : null}
+
       <section className="mt-6">
         <h2 className="mb-3 font-semibold">Registrar pago</h2>
         {saldo <= 0 ? <p className="rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">Este cargo está pagado por completo.</p> : (
@@ -98,6 +110,16 @@ export default async function CargoPage({ params, searchParams }: { params: Prom
             accion={registrarPago.bind(null, c.id)} />
         )}
       </section>
+
+      {saldo > 0 ? (
+        <section className="mt-8">
+          <h2 className="mb-1 font-semibold">Registrar comprobante para verificar</h2>
+          <p className="mb-3 text-sm text-stone-600">Para un comprobante de efectivo o una foto de transferencia: no cambia el cargo hasta que alguien lo confirme.</p>
+          <FormularioCrud campos={camposComprobante(hoy)} guardar="Enviar a verificación" cancelarHref={`/admin/cobranza?mes=${c.periodo.slice(0, 7)}`}
+            valores={{ monto: (saldo / 100).toFixed(2), fecha: hoy, metodo: "efectivo" }} prefijoId="comp"
+            accion={registrarComprobante.bind(null, c.id)} />
+        </section>
+      ) : null}
 
       <section className="mt-10 border-t border-stone-200 pt-6">
         <h2 className="mb-1 font-semibold">Ajustar cargo</h2>

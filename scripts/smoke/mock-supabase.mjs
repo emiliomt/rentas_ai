@@ -19,7 +19,7 @@ const db = {
     { id: "u-admin", rol: "admin", propietario_id: null, nombre: "Operador" },
     { id: "u-maria", rol: "propietario", propietario_id: MARIA, nombre: "María Garza" },
   ],
-  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [], recordatorios_log: [],
+  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [], recordatorios_log: [], pagos_pendientes: [], eventos_pago: [],
   configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3, dias_aviso_previo: 3, datos_pago: null }],
 };
 const storage = new Set();
@@ -201,11 +201,12 @@ function hayHijos(tabla, fila) {
 // ---------- Funciones de Postgres (Fase 1): equivalentes SIMULADOS de supabase/migrations/…013 ----------
 // La fuente de verdad es el SQL (probado en supabase/tests/funciones.sql). Estas copias solo permiten ejercitar la UI.
 db.action_log = [];
-const PROTEGIDAS = new Set(["pagos", "cargos", "gastos", "incidencias", "liquidaciones", "recordatorios_log", "action_log"]);
+const PROTEGIDAS = new Set(["pagos", "cargos", "gastos", "incidencias", "liquidaciones", "recordatorios_log", "action_log", "pagos_pendientes", "eventos_pago"]);
 const MINUTOS = { charges_generated: 5, charge_created: 0, charge_updated: 2, charge_deleted: 1, charge_states_updated: 0, payment_registered: 3, payment_deleted: 2,
   expense_registered: 4, expense_updated: 2, expense_deleted: 1, incident_created: 5, incident_updated: 2, incident_deleted: 1,
+  clabe_assigned: 2, payment_unmatched: 0, payment_proof_submitted: 2, payment_proof_confirmed: 2, payment_proof_rejected: 1, pending_payment_assigned: 2, pending_payment_discarded: 1,
   settlement_generated: 10, settlement_draft_deleted: 1, settlement_paid: 6, reminder_marked_sent: 1, reminder_unmarked: 0 };
-const SOLO_SISTEMA_PUEDE = new Set(["generate_charges", "create_incident", "actualizar_estados_cargos"]);
+const SOLO_SISTEMA_PUEDE = new Set(["generate_charges", "create_incident", "actualizar_estados_cargos", "assign_clabe", "mark_charge_paid", "receive_payment_webhook"]);
 const P0 = (m) => err("P0001", m);
 const CV = (m) => err("23514", m);
 const sumarDiasIso = (iso, n) => new Date(Date.parse(iso) + n * 86400000).toISOString().slice(0, 10);
@@ -377,6 +378,132 @@ const RPC = {
     return { data: i.ca.recordatorios_enviados ?? 0 };
   },
 };
+
+// ---------- Fase 2: rieles de cobro (copia SIMULADA de supabase/migrations/…014; la fuente de verdad es el SQL) ----------
+const clabeOk = (c) => /^\d{18}$/.test(c ?? "") && ((10 - [...c.slice(0, 17)].reduce((t, ch, i) => t + ((Number(ch) * [3, 7, 1][i % 3]) % 10), 0) % 10) % 10) === Number(c[17]);
+const soloPersona = (a) => (a.tipo === "human" ? null : { error: err("42501", "Solo una persona puede tomar esta decisión") });
+function aplicarPago(cargoId, monto, fecha, metodo, referencia, origen, path, a) {
+  const i = infoCargo(cargoId); if (!i) return { error: P0("El cargo no existe") };
+  const saldo = Number(i.ca.monto) - pagadoDe(cargoId);
+  const aplicado = Math.min(monto, Math.max(saldo, 0));
+  if (aplicado <= 0) return { pago: null, aplicado: 0, saldoRest: saldo };
+  const pago = { id: randomUUID(), created_at: new Date().toISOString(), cargo_id: cargoId, monto: Math.round(aplicado * 100) / 100, fecha, metodo, comprobante_path: path ?? null, registrado_por: actorUuid(a), referencia, origen };
+  db.pagos.push(pago); recalcCargo(cargoId);
+  logAccion(a, "payment_registered", i.co.unidad_id, i.co.id, { pago_id: pago.id, cargo_id: cargoId, monto: pago.monto, fecha, metodo, origen, referencia, con_comprobante: path != null }, {});
+  return { pago, aplicado: pago.monto, saldoRest: Math.round((saldo - aplicado) * 100) / 100 };
+}
+const pendiente = (campos, a) => { const p = { id: randomUUID(), created_at: new Date().toISOString(), estado: "pendiente", cargo_id: null, contrato_id: null, clabe: null, comprobante_path: null, nota: null, motivo: null, pago_id: null, referencia: null, creado_por: a.id, resuelto_por: null, resuelto_en: null, ...campos }; db.pagos_pendientes.push(p); return p; };
+Object.assign(RPC, {
+  assign_clabe(q, a) {
+    const c = db.contratos.find((x) => x.id === q.p_contrato_id); if (!c) return { error: P0("El contrato no existe") };
+    if (!["borrador", "activo"].includes(c.estado)) return { error: P0("Solo los contratos en borrador o activos reciben CLABE") };
+    if (!clabeOk(q.p_clabe)) return { error: P0("La CLABE no es válida (18 dígitos con dígito verificador correcto)") };
+    if (c.clabe_referencia === q.p_clabe) return { data: q.p_clabe };
+    if (c.clabe_referencia) return { error: P0("El contrato ya tiene una CLABE asignada") };
+    if (db.contratos.some((x) => x.clabe_referencia === q.p_clabe)) return { error: P0("Esa CLABE ya está asignada a otro contrato") };
+    c.clabe_referencia = q.p_clabe; c.clabe_proveedor = q.p_proveedor || "mock";
+    logAccion(a, "clabe_assigned", c.unidad_id, c.id, { clabe: q.p_clabe, proveedor: c.clabe_proveedor }, q);
+    return { data: q.p_clabe };
+  },
+  mark_charge_paid(q, a) {
+    const i = infoCargo(q.p_cargo_id); if (!i) return { error: P0("El cargo no existe") };
+    if (!(q.p_monto > 0)) return { error: P0("El monto debe ser mayor a 0") };
+    if (!q.p_referencia?.trim()) return { error: P0("La referencia es obligatoria") };
+    const fecha = q.p_fecha ?? hoyMx(); if (fecha > hoyMx()) return { error: P0("La fecha del pago no puede ser futura") };
+    const dup = db.pagos.find((p) => p.cargo_id === i.ca.id && p.referencia === q.p_referencia && p.origen === "webhook"); if (dup) return { data: { duplicado: true, pago_id: dup.id } };
+    const r = aplicarPago(i.ca.id, q.p_monto, fecha, q.p_metodo ?? "spei", q.p_referencia, "webhook", null, a); if (r.error) return r;
+    const exc = Math.round((q.p_monto - r.aplicado) * 100) / 100;
+    if (exc > 0) { const p = pendiente({ tipo: "excedente", contrato_id: i.co.id, clabe: i.co.clabe_referencia ?? null, monto: exc, fecha, metodo: q.p_metodo ?? "spei", referencia: q.p_referencia, nota: "Excedente sobre el saldo del cargo" }, a);
+      logAccion(a, "payment_unmatched", i.co.unidad_id, i.co.id, { pendiente_id: p.id, tipo: "excedente", monto: exc, referencia: q.p_referencia }, { p_minutes: 0 }); }
+    return { data: { resultado: exc > 0 ? "excedente" : r.saldoRest > 0 ? "parcial" : "conciliado", pago_id: r.pago?.id ?? null, aplicado: r.aplicado, excedente: exc, saldo_restante: r.saldoRest } };
+  },
+  receive_payment_webhook(q, a) {
+    if (!(q.p_monto > 0)) return { error: P0("El monto debe ser mayor a 0") };
+    if (!q.p_referencia?.trim()) return { error: P0("La referencia es obligatoria") };
+    if (!/^\d{18}$/.test(q.p_clabe ?? "")) return { error: P0("La CLABE debe tener 18 dígitos") };
+    const fecha = q.p_fecha ?? hoyMx(); if (fecha > hoyMx()) return { error: P0("La fecha del pago no puede ser futura") };
+    const previo = db.eventos_pago.find((e) => e.referencia === q.p_referencia);
+    if (previo) return { data: { ...(previo.resultado ?? {}), duplicado: true } };
+    const ev = { id: randomUUID(), referencia: q.p_referencia, clabe: q.p_clabe, monto: q.p_monto, resultado: null, payload: q.p_payload ?? {}, created_at: new Date().toISOString() };
+    db.eventos_pago.push(ev);
+    const metodo = q.p_metodo ?? "spei";
+    const c = db.contratos.find((x) => x.clabe_referencia === q.p_clabe && x.estado === "activo");
+    if (!c) {
+      const p = pendiente({ tipo: "sin_match", clabe: q.p_clabe, monto: q.p_monto, fecha, metodo, referencia: q.p_referencia, nota: "No hay un contrato activo con esa CLABE" }, a);
+      logAccion(a, "payment_unmatched", null, null, { pendiente_id: p.id, tipo: "sin_match", clabe: q.p_clabe, monto: q.p_monto, referencia: q.p_referencia }, { p_minutes: 0 });
+      return { data: (ev.resultado = { resultado: "sin_match", pendiente_id: p.id, aplicado: 0, excedente: q.p_monto }) };
+    }
+    let resto = q.p_monto, ult = 0; const pagos = [];
+    for (const k of db.cargos.filter((x) => x.contrato_id === c.id && x.estado !== "pagado").sort((x, y) => x.vence.localeCompare(y.vence) || x.periodo.localeCompare(y.periodo))) {
+      if (resto <= 0) break;
+      const r = aplicarPago(k.id, resto, fecha, metodo, q.p_referencia, "webhook", null, a);
+      if (r.pago) { pagos.push(r.pago.id); resto = Math.round((resto - r.aplicado) * 100) / 100; ult = r.saldoRest; }
+    }
+    let pid = null;
+    if (resto > 0) { const p = pendiente({ tipo: "excedente", contrato_id: c.id, clabe: q.p_clabe, monto: resto, fecha, metodo, referencia: q.p_referencia, nota: pagos.length ? "Excedente sobre los cargos abiertos" : "El contrato no tiene cargos con saldo" }, a); pid = p.id;
+      logAccion(a, "payment_unmatched", c.unidad_id, c.id, { pendiente_id: p.id, tipo: "excedente", monto: resto, referencia: q.p_referencia }, { p_minutes: 0 }); }
+    return { data: (ev.resultado = { resultado: resto > 0 ? "excedente" : ult > 0 ? "parcial" : "conciliado", pagos, aplicado: Math.round((q.p_monto - resto) * 100) / 100, excedente: resto, pendiente_id: pid }) };
+  },
+  submit_payment_proof(q, a) {
+    const i = infoCargo(q.p_cargo_id); if (!i) return { error: P0("El cargo no existe") };
+    if (!(q.p_monto > 0)) return { error: P0("El monto debe ser mayor a 0") };
+    if (!q.p_fecha || q.p_fecha > hoyMx()) return { error: P0("La fecha del pago no puede ser futura") };
+    if (!q.p_comprobante_path?.trim()) return { error: P0("Adjunta el comprobante") };
+    const saldo = Number(i.ca.monto) - pagadoDe(i.ca.id);
+    if (q.p_monto > saldo) return { error: P0(`El comprobante excede el saldo del cargo (saldo: ${saldo})`) };
+    const p = pendiente({ tipo: "comprobante", contrato_id: i.co.id, cargo_id: i.ca.id, clabe: i.co.clabe_referencia ?? null, monto: q.p_monto, fecha: q.p_fecha, metodo: q.p_metodo, comprobante_path: q.p_comprobante_path, nota: q.p_nota?.trim() || null }, a);
+    logAccion(a, "payment_proof_submitted", i.co.unidad_id, i.co.id, { pendiente_id: p.id, cargo_id: i.ca.id, monto: q.p_monto, metodo: q.p_metodo }, q);
+    return { data: p.id };
+  },
+  confirm_payment_proof(q, a) {
+    const no = soloPersona(a); if (no) return no;
+    const p = db.pagos_pendientes.find((x) => x.id === q.p_id && x.tipo === "comprobante"); if (!p) return { error: P0("El comprobante no existe") };
+    if (p.estado !== "pendiente") return { error: P0("Este comprobante ya fue resuelto") };
+    const r = aplicarPago(p.cargo_id, p.monto, p.fecha, p.metodo, p.referencia, "comprobante", p.comprobante_path, a);
+    if (r.error) return r;
+    if (!r.pago || r.aplicado < p.monto) return { error: P0("El cargo ya no tiene saldo suficiente para este comprobante. Recházalo o ajusta el cargo.") };
+    Object.assign(p, { estado: "confirmado", pago_id: r.pago.id, resuelto_por: a.id, resuelto_en: new Date().toISOString() });
+    const i = infoCargo(p.cargo_id);
+    logAccion(a, "payment_proof_confirmed", i.co.unidad_id, i.co.id, { pendiente_id: p.id, pago_id: r.pago.id, cargo_id: p.cargo_id, monto: p.monto }, q);
+    db.action_log.at(-1).approved_by = a.id;
+    return { data: r.pago.id };
+  },
+  reject_payment_proof(q, a) {
+    const no = soloPersona(a); if (no) return no;
+    if (!q.p_motivo?.trim()) return { error: P0("Indica el motivo del rechazo") };
+    const p = db.pagos_pendientes.find((x) => x.id === q.p_id && x.tipo === "comprobante"); if (!p) return { error: P0("El comprobante no existe") };
+    if (p.estado !== "pendiente") return { error: P0("Este comprobante ya fue resuelto") };
+    Object.assign(p, { estado: "rechazado", motivo: q.p_motivo.trim(), resuelto_por: a.id, resuelto_en: new Date().toISOString() });
+    const i = infoCargo(p.cargo_id);
+    logAccion(a, "payment_proof_rejected", i?.co.unidad_id, i?.co.id, { pendiente_id: p.id, cargo_id: p.cargo_id, monto: p.monto, motivo: p.motivo }, q);
+    db.action_log.at(-1).approved_by = a.id;
+    return { data: null };
+  },
+  assign_pending_payment(q, a) {
+    const no = soloPersona(a); if (no) return no;
+    const p = db.pagos_pendientes.find((x) => x.id === q.p_id && x.tipo !== "comprobante"); if (!p) return { error: P0("El pago pendiente no existe") };
+    if (p.estado !== "pendiente") return { error: P0("Este pago ya fue resuelto") };
+    const i = infoCargo(q.p_cargo_id); if (!i) return { error: P0("El cargo no existe") };
+    const r = aplicarPago(i.ca.id, p.monto, p.fecha, p.metodo, p.referencia, "conciliacion", null, a);
+    if (!r.pago) return { error: P0("Ese cargo no tiene saldo pendiente") };
+    const resto = Math.round((p.monto - r.aplicado) * 100) / 100;
+    if (resto > 0) Object.assign(p, { monto: resto, tipo: "excedente" });
+    else Object.assign(p, { estado: "asignado", cargo_id: i.ca.id, contrato_id: i.co.id, pago_id: r.pago.id, resuelto_por: a.id, resuelto_en: new Date().toISOString() });
+    logAccion(a, "pending_payment_assigned", i.co.unidad_id, i.co.id, { pendiente_id: p.id, cargo_id: i.ca.id, pago_id: r.pago.id, aplicado: r.aplicado, resto }, q);
+    db.action_log.at(-1).approved_by = a.id;
+    return { data: { pago_id: r.pago.id, aplicado: r.aplicado, resto } };
+  },
+  discard_pending_payment(q, a) {
+    const no = soloPersona(a); if (no) return no;
+    if (!q.p_motivo?.trim()) return { error: P0("Indica el motivo (por ejemplo, «devuelto al ordenante»)") };
+    const p = db.pagos_pendientes.find((x) => x.id === q.p_id && x.tipo !== "comprobante"); if (!p) return { error: P0("El pago pendiente no existe") };
+    if (p.estado !== "pendiente") return { error: P0("Este pago ya fue resuelto") };
+    Object.assign(p, { estado: "descartado", motivo: q.p_motivo.trim(), resuelto_por: a.id, resuelto_en: new Date().toISOString() });
+    logAccion(a, "pending_payment_discarded", null, p.contrato_id, { pendiente_id: p.id, monto: p.monto, motivo: p.motivo }, q);
+    db.action_log.at(-1).approved_by = a.id;
+    return { data: null };
+  },
+});
 
 function rest(req, res, url, raw) {
   const tabla = url.pathname.replace("/rest/v1/", "");

@@ -21,6 +21,8 @@ export type CargoParaRecordatorio = {
   unidad: string;
   inquilino: string;
   telefono: string | null;
+  /** CLABE única del contrato (rieles de cobro). Si existe, va en el mensaje en lugar de los datos de pago globales. */
+  clabe?: string | null;
 };
 
 export type Recordatorio = {
@@ -75,7 +77,10 @@ export function mensajeRecordatorio(r: Recordatorio, opciones: { datosPago?: str
   const renta = `la renta de ${formatPeriodo(c.periodo)} de ${c.propiedad} · ${c.unidad}`;
   const vence = formatFecha(c.vence);
   const nombre = primerNombre(c.inquilino);
-  const pago = opciones.datosPago?.trim() ? `\n\nDatos para tu pago:\n${opciones.datosPago.trim()}` : "";
+  // La CLABE del contrato identifica el pago y se concilia sola; los «datos de pago» globales son solo el respaldo.
+  const pago = c.clabe
+    ? `\n\nPaga por SPEI a tu CLABE personal de renta:\n${c.clabe}\n(Es exclusiva de tu contrato: así identificamos tu pago.)`
+    : opciones.datosPago?.trim() ? `\n\nDatos para tu pago:\n${opciones.datosPago.trim()}` : "";
   const cierre = "\n\nSi ya realizaste el pago, por favor envíanos tu comprobante. ¡Gracias!";
 
   switch (r.tipo) {

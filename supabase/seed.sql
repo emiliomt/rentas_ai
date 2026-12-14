@@ -229,4 +229,21 @@ select public.log_action('expense_registered', 'human', 'f0000000-0000-4000-8000
 select public.log_action('settlement_paid', 'human', 'f0000000-0000-4000-8000-000000000001', null, null, 6, null,
        jsonb_build_object('propietario', 'a1000000-0000-4000-8000-000000000001', 'nota', 'ejemplo de la semilla'));
 
+-- ---------- CLABE de referencia por contrato (mock: banco 999, plaza 001, cuenta consecutiva) ----------
+create function pg_temp.clabe_mock(n integer) returns text language sql as $f$
+  select base || public.calcular_digito_clabe(base)::text from (select '999001' || lpad(n::text, 11, '0') as base) b
+$f$;
+do $$
+declare c record; n integer := 0;
+begin
+  for c in select id from public.contratos where estado = 'activo' order by id loop
+    n := n + 1; perform public.assign_clabe(c.id, pg_temp.clabe_mock(n), 'mock');
+  end loop;
+end $$;
+
+-- Un depósito sin contrato (CLABE desconocida): queda como pendiente de conciliación en Cobranza.
+do $$ begin
+  perform public.receive_payment_webhook('999001000000009991', 2500, 'MOCK-SEED-SINMATCH-001', 'spei', current_date, '{"ordenante":"[FICTICIO] Pago a una CLABE desconocida"}', 'seed');
+end $$;
+
 drop table _m;

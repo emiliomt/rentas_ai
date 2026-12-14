@@ -89,4 +89,12 @@ describe("mensajeRecordatorio", () => {
     expect(con).toContain("Datos para tu pago:\nBBVA · CLABE 0123");
     expect(mensajeRecordatorio(rec({ vence: "2026-12-09" }, HOY), { datosPago: "   " })).not.toContain("Datos para tu pago");
   });
+
+  it("con CLABE del contrato, la usa en lugar de los datos de pago globales", () => {
+    const r = rec({ vence: "2026-12-09" }, HOY);
+    r.cargo.clabe = "999001000000000013";
+    const t = mensajeRecordatorio(r, { datosPago: "BBVA · CLABE 0123" });
+    expect(t).toContain("Paga por SPEI a tu CLABE personal de renta:\n999001000000000013");
+    expect(t).not.toContain("BBVA");
+  });
 });

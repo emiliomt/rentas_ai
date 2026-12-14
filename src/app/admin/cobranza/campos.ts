@@ -12,3 +12,12 @@ export const camposPago = (hoy: string): Campo[] => [
     opciones: Object.entries(ETIQUETA_METODO).map(([valor, etiqueta]) => ({ valor, etiqueta })) },
   { nombre: "comprobante", etiqueta: "Comprobante (foto o PDF, máx. 10 MB)", tipo: "file", accept: "image/*,application/pdf" },
 ];
+
+export const camposComprobante = (hoy: string): Campo[] => [
+  { nombre: "monto", etiqueta: "Monto (MXN)", tipo: "text", inputMode: "decimal", requerido: true, mitad: true },
+  { nombre: "fecha", etiqueta: "Fecha del pago", tipo: "date", requerido: true, mitad: true, max: hoy },
+  { nombre: "metodo", etiqueta: "Método", tipo: "select", requerido: true,
+    opciones: Object.entries(ETIQUETA_METODO).map(([valor, etiqueta]) => ({ valor, etiqueta })) },
+  { nombre: "comprobante", etiqueta: "Comprobante (foto o PDF, máx. 10 MB)", tipo: "file", accept: "image/*,application/pdf", requerido: true },
+  { nombre: "nota", etiqueta: "Nota (opcional)", tipo: "textarea" },
+];

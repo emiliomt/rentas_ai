@@ -32,6 +32,9 @@ export function estadoConfig(env: Record<string, string | undefined> = process.e
   const cron = env.CRON_SECRET?.trim();
   if (!cron) advertencias.push("CRON_SECRET (necesaria para los crons)");
   else if (cron.length < 16) invalidas.push("CRON_SECRET (mínimo 16 caracteres)");
+  const hook = env.PAYMENT_WEBHOOK_SECRET?.trim();
+  if (!hook) advertencias.push("PAYMENT_WEBHOOK_SECRET (necesaria para recibir depósitos en /api/webhooks/pagos; sin ella el webhook está deshabilitado)");
+  else if (hook.length < 16) advertencias.push("PAYMENT_WEBHOOK_SECRET (mínimo 16 caracteres; el webhook de pagos queda deshabilitado)");
 
   return { ok: faltantes.length === 0 && !invalidas.some((i) => i.startsWith("NEXT_PUBLIC_")), faltantes, invalidas, advertencias };
 }

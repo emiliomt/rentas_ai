@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 type Rel<T> = T | T[] | null;
 type Fila = {
   id: string; monto: number; vence: string; periodo: string; pagos: { monto: number }[];
-  contratos: { unidades: { identificador: string; propiedades: Rel<{ nombre: string }> } | null; inquilinos: Rel<{ nombre: string; telefono: string | null }> } | null;
+  contratos: { clabe_referencia: string | null; unidades: { identificador: string; propiedades: Rel<{ nombre: string }> } | null; inquilinos: Rel<{ nombre: string; telefono: string | null }> } | null;
 };
 
 const HORA = new Intl.DateTimeFormat("es-MX", { hour: "2-digit", minute: "2-digit", timeZone: "America/Monterrey" });
@@ -27,7 +27,7 @@ export default async function RecordatoriosPage() {
   const supabase = await createClient();
 
   const [cargosRes, cfgRes, logRes] = await Promise.all([
-    supabase.from("cargos").select("id, monto, vence, periodo, pagos(monto), contratos(unidades(identificador, propiedades(nombre)), inquilinos(nombre, telefono))").neq("estado", "pagado"),
+    supabase.from("cargos").select("id, monto, vence, periodo, pagos(monto), contratos(clabe_referencia, unidades(identificador, propiedades(nombre)), inquilinos(nombre, telefono))").neq("estado", "pagado"),
     supabase.from("configuracion").select("dias_aviso_previo, datos_pago").eq("id", 1).maybeSingle(),
     supabase.from("recordatorios_log").select("cargo_id, tipo, marcado_enviado_en").eq("fecha", hoy),
   ]);
@@ -38,6 +38,7 @@ export default async function RecordatoriosPage() {
     id: c.id, monto: c.monto, vence: c.vence, periodo: c.periodo, pagos: c.pagos ?? [],
     propiedad: un(c.contratos?.unidades?.propiedades)?.nombre ?? "—", unidad: c.contratos?.unidades?.identificador ?? "—",
     inquilino: un(c.contratos?.inquilinos)?.nombre ?? "Inquilino", telefono: un(c.contratos?.inquilinos)?.telefono ?? null,
+    clabe: c.contratos?.clabe_referencia ?? null,
   }));
   const lista = recordatoriosDelDia(cargos, hoy, { diasAviso });
   const enviados = new Map((logRes.data ?? []).map((l) => [`${l.cargo_id}:${l.tipo}`, l.marcado_enviado_en as string | null]));
@@ -52,7 +53,7 @@ export default async function RecordatoriosPage() {
         <strong>El sistema no envía mensajes</strong>: copia el texto o ábrelo en WhatsApp y envíalo tú.
       </p>
       {error ? <p role="alert" className="mb-3 text-sm text-red-700">No se pudo cargar la lista.</p> : null}
-      {!datosPago ? <Aviso>Los mensajes no incluyen datos de pago. Agrégalos en <a className="underline" href="/admin/configuracion">Configuración</a> para que el inquilino sepa dónde depositar.</Aviso> : null}
+      {!datosPago && cargos.some((c) => !c.clabe) ? <Aviso>Hay contratos sin CLABE y los mensajes no incluyen datos de pago. Agrégalos en <a className="underline" href="/admin/configuracion">Configuración</a> para que el inquilino sepa dónde depositar.</Aviso> : null}
 
       {lista.length === 0 && !error ? (
         <p className="rounded-xl border border-dashed border-stone-300 bg-white p-6 text-center text-stone-600">Hoy no vence nada ni toca insistir en atrasos. 🎉</p>

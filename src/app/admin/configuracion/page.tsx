@@ -15,7 +15,7 @@ const CAMPOS: Campo[] = [
   { nombre: "comision_default_pct", etiqueta: "Comisión por defecto (%)", tipo: "number", paso: "0.01", min: "0", max: "100", inputMode: "decimal", requerido: true,
     ayuda: "Se propone al dar de alta un propietario nuevo. No cambia la de los propietarios existentes." },
   { nombre: "datos_pago", etiqueta: "Datos de pago para los recordatorios", tipo: "textarea",
-    ayuda: "Banco, CLABE, beneficiario… Se agrega al mensaje de WhatsApp. Máx. 500 caracteres." },
+    ayuda: "Solo de respaldo: si el contrato tiene su CLABE propia, el recordatorio usa esa. Máx. 500 caracteres." },
 ];
 
 const CLAVES = ["dias_gracia", "dias_aviso_previo", "comision_default_pct", "datos_pago"];

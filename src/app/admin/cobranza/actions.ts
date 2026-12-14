@@ -54,6 +54,37 @@ export async function registrarPago(cargoId: string, _previo: EstadoForm, fd: Fo
   redirect(`/admin/cobranza/${cargoId}?ok=pago`);
 }
 
+/** Comprobante que llega por fuera (efectivo, foto de transferencia): queda «por verificar»; el cargo NO cambia hasta que una persona lo confirme. */
+export async function registrarComprobante(cargoId: string, _previo: EstadoForm, fd: FormData): Promise<EstadoForm> {
+  await requireAdmin();
+  if (!idValido(cargoId)) return { ok: false, mensaje: "Cargo no válido." };
+  const supabase = await createClient();
+  const { data: cargo } = await supabase.from("cargos").select("id, monto, contratos(unidad_id), pagos(monto)").eq("id", cargoId).maybeSingle();
+  if (!cargo) return { ok: false, mensaje: "El cargo ya no existe." };
+  const unidadId = un(cargo.contratos as { unidad_id: string } | { unidad_id: string }[] | null)?.unidad_id;
+  if (!unidadId) return { ok: false, mensaje: "El cargo no tiene contrato." };
+  const saldo = saldoCentavos({ monto: cargo.monto, pagos: cargo.pagos ?? [] });
+  if (saldo <= 0) return { ok: false, mensaje: "Este cargo ya está pagado por completo.", valores: planoDeForm(fd) };
+
+  const parsed = pagoSchema({ saldoCentavos: saldo, hoy: hoyMx() }).safeParse(planoDeForm(fd));
+  if (!parsed.success) return estadoDesdeZod(parsed.error, fd);
+  const archivo = archivoDeForm(fd, "comprobante");
+  if (!archivo) return { ok: false, mensaje: "Adjunta el comprobante.", errores: { comprobante: "Adjunta la foto o el PDF del comprobante" }, valores: planoDeForm(fd) };
+  const r = await subirArchivo(supabase, "comprobantes", `${unidadId}/pagos`, archivo, ["pdf", "jpeg", "png", "webp", "heic"]);
+  if (!r.ok) return { ok: false, mensaje: r.mensaje, errores: { comprobante: r.mensaje }, valores: planoDeForm(fd) };
+
+  const { error } = await supabase.rpc("submit_payment_proof", {
+    p_cargo_id: cargoId, p_monto: parsed.data.monto, p_fecha: parsed.data.fecha, p_metodo: parsed.data.metodo, p_comprobante_path: r.path,
+    p_nota: (planoDeForm(fd).nota ?? "").trim() || null,
+  });
+  if (error) {
+    await borrarArchivo(supabase, "comprobantes", r.path);
+    return estadoDb(error, fd);
+  }
+  revalidatePath("/admin/cobranza");
+  redirect(`/admin/cobranza/${cargoId}?ok=comprobante`);
+}
+
 export async function eliminarPago(cargoId: string, pagoId: string, _previo: EstadoForm, fd: FormData): Promise<EstadoForm> {
   await requireAdmin();
   if (!idValido(cargoId) || !idValido(pagoId)) return { ok: false, mensaje: "Pago no válido." };

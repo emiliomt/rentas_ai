@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Encabezado, Filtros, Flash, Insignia, ItemLista, Lista, SelectorMes } from "@/components/crud/ui";
 import { diasAtraso, resumenMes, saldoCentavos, type CargoBase, type EstadoCargo } from "@/domain/cobranza";
 import { un } from "@/lib/consultas";
@@ -31,6 +32,11 @@ export default async function CobranzaPage({ searchParams }: { searchParams: Pro
     .select("id, periodo, monto, vence, estado, pagos(monto), contratos(unidades(identificador, propiedades(nombre)), inquilinos(nombre))")
     .eq("periodo", mes);
   const todos = (data ?? []) as unknown as Fila[];
+  // Pendientes de verificar/conciliar (si la migración 14 falta, la lista simplemente no muestra el aviso).
+  const { data: pend } = await supabase.from("pagos_pendientes").select("tipo, cargo_id").eq("estado", "pendiente");
+  const porVerificarIds = new Set((pend ?? []).filter((p) => p.tipo === "comprobante" && p.cargo_id).map((p) => p.cargo_id as string));
+  const nVerificar = (pend ?? []).filter((p) => p.tipo === "comprobante").length;
+  const nConciliar = (pend ?? []).filter((p) => p.tipo !== "comprobante").length;
   const resumen = resumenMes(todos);
   const filas = todos
     .filter((c) => !estado || c.estado === estado)
@@ -44,9 +50,17 @@ export default async function CobranzaPage({ searchParams }: { searchParams: Pro
 
   return (
     <div>
-      <Encabezado titulo="Cobranza" />
+      <Encabezado titulo="Cobranza" accionHref="/admin/cobranza/simulador" accionEtiqueta="Simular depósito" />
       <Flash clave={mensajeGenerar ? "g" : undefined} mensajes={{ g: mensajeGenerar ?? "" }} />
       {sp.err === "generar" ? <p role="alert" className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">No se pudieron generar los cargos. Intenta de nuevo.</p> : null}
+      {nVerificar + nConciliar > 0 ? (
+        <Link href="/admin/cobranza/pendientes" data-testid="aviso-pendientes" className="mb-4 flex items-center justify-between rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span>
+            {nVerificar > 0 ? `${nVerificar} comprobante(s) por verificar` : ""}{nVerificar > 0 && nConciliar > 0 ? " · " : ""}{nConciliar > 0 ? `${nConciliar} pago(s) por conciliar` : ""}
+          </span>
+          <span className="font-medium underline">Revisar</span>
+        </Link>
+      ) : null}
       <SelectorMes base="/admin/cobranza" mes={mes} anterior={sumarMeses(mes, -1)} siguiente={sumarMeses(mes, 1)}
         etiqueta={formatPeriodo(mes)} extra={estado ? `&estado=${estado}` : ""} />
 
@@ -87,6 +101,7 @@ export default async function CobranzaPage({ searchParams }: { searchParams: Pro
                     <Insignia tono={TONO_CARGO[c.estado]}>
                       {c.estado === "vencido" ? `Vencido · ${atraso} d` : ETIQUETA_CARGO[c.estado]}
                     </Insignia>
+                    {porVerificarIds.has(c.id) ? <div><Insignia tono="ambar">Por verificar</Insignia></div> : null}
                   </div>} />
             );
           })}
