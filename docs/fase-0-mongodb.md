@@ -100,3 +100,15 @@ Cargos, pagos, liquidaciones y las funciones SQL de dinero (`generate_charges`, 
 
 ### Orden propuesto del resto
 cargos → pagos y `eventos_pago` → gastos → liquidaciones (comisión, aprobaciones) → incidencias, applicants, mensajes y `action_log` → corte único (pantallas, Auth.js, R2, n8n por HTTP).
+
+## 9. Cargos
+
+Capa de datos entregada (sin cambiar pantallas, por la misma razón del §8): `src/lib/db/cargos-*.ts`.
+
+- **Reglas portadas de SQL** y cubiertas por pruebas: `generate_charges` (solo contratos activos; vence = periodo + día de pago − 1; se omite si cae fuera de la vigencia; sin prorrateo; idempotente; no permite meses futuros ni periodos que no sean día 1), `update_charge` (monto > 0, no menor a lo ya pagado, recalcula estado), `delete_charge` (no con pagos; limpia marcas de recordatorio) y el cron `actualizar_estados_cargos`.
+- **Estado del cargo**: `src/domain/estado-cargo.ts` es el espejo exacto de `calcular_estado_cargo` (pagado > vencido tras días de gracia > parcial > pendiente), con pruebas.
+- **Documento `cargos`**: `contratoId`, `unidadId` y `propietarioId` desnormalizados (alcance por propietario sin RLS), monto en centavos, índice único `(contratoId, periodo)` que hace la generación idempotente aun con ejecuciones paralelas (error 11000 = «ya existía»).
+- **Bitácora**: cada operación escribe sus entradas (`charge_created`, `charges_generated`, `charge_updated`, `charge_deleted`, `charge_states_updated`) con los mismos minutos por defecto que `action_minutes`, mediante un puerto que apuntará a la colección `accionesLog` (solo inserción).
+- **Puertos hacia pagos**: el saldo y «¿tiene pagos?» salen de `pagadoPorCargo`; hoy lo respondería Postgres, y cuando migren pagos pasa a Mongo. Es el único acoplamiento: el siguiente paso (pagos) lo cierra.
+- La exportación ya incluye `cargos` (con índices y verificación por huella; aborta si un cargo no resuelve su propietario).
+- Pendiente (otras etapas): `recordatorios_log` / `register_reminder_sent` y las vistas de cobranza; la transacción real de Atlas para operaciones que escriban cargo + bitácora.

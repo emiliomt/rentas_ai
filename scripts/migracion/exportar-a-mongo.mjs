@@ -11,7 +11,7 @@ import {
   docDeConfiguracionFila, docDePropietarioFila, huella,
 } from "../../src/lib/db/transformar.ts";
 import {
-  docDeContratoFila, docDeInquilinoFila, docDePropiedadFila, docDeUnidadFila,
+  docDeCargoFila, docDeContratoFila, docDeInquilinoFila, docDePropiedadFila, docDeUnidadFila,
 } from "../../src/lib/db/cluster-transformar.ts";
 
 const dry = process.argv.includes("--dry-run");
@@ -34,19 +34,23 @@ const propiedades = await leer(sb.from("propiedades").select("id, nombre, direcc
 const unidades = await leer(sb.from("unidades").select("id, propiedad_id, identificador, estado"));
 const inquilinos = await leer(sb.from("inquilinos").select("id, nombre, telefono, email, aval_texto, aval_archivo"));
 const contratos = await leer(sb.from("contratos").select(CONTRATO));
+const cargos = await leer(sb.from("cargos").select("id, contrato_id, periodo, monto, vence, estado, recordatorios_enviados"));
 
 const docsProps = (props ?? []).map(docDePropietarioFila);
 const docCfg = cfg ? docDeConfiguracionFila(cfg) : null;
 // propietarioId se desnormaliza (unidad → propiedad → propietario): reemplaza a las políticas RLS por tabla.
 const propDePropiedad = new Map(propiedades.map((p) => [p.id, p.propietario_id]));
 const propDeUnidad = new Map(unidades.map((u) => [u.id, propDePropiedad.get(u.propiedad_id)]));
-const huerfanos = unidades.filter((u) => !propDeUnidad.get(u.id)).length + contratos.filter((c) => !propDeUnidad.get(c.unidad_id)).length;
+const unidadDeContrato = new Map(contratos.map((c) => [c.id, c.unidad_id]));
+const huerfanos = unidades.filter((u) => !propDeUnidad.get(u.id)).length + contratos.filter((c) => !propDeUnidad.get(c.unidad_id)).length
+  + cargos.filter((c) => !propDeUnidad.get(unidadDeContrato.get(c.contrato_id))).length;
 if (huerfanos) fallar(`${huerfanos} unidades/contratos sin propietario resoluble: corrige los datos antes de migrar.`);
 const conjuntos = {
   propiedades: propiedades.map(docDePropiedadFila),
   unidades: unidades.map((u) => docDeUnidadFila(u, propDeUnidad.get(u.id))),
   inquilinos: inquilinos.map(docDeInquilinoFila),
   contratos: contratos.map((c) => docDeContratoFila(c, propDeUnidad.get(c.unidad_id))),
+  cargos: cargos.map((c) => { const u = unidadDeContrato.get(c.contrato_id); return docDeCargoFila(c, u, propDeUnidad.get(u)); }),
 };
 console.log(`Origen: ${docsProps.length} propietarios, configuración ${docCfg ? "sí" : "NO"}, ` + Object.entries(conjuntos).map(([k, v]) => `${v.length} ${k}`).join(", ") + ".");
 if (dry) { console.log("--dry-run: no se escribió nada."); process.exit(0); }
@@ -67,6 +71,9 @@ try {
   await db.collection("contratos").createIndex({ unidadId: 1 }, { unique: true, partialFilterExpression: { estado: "activo" }, name: "contratos_unidad_activo_uniq" });
   await db.collection("contratos").createIndex({ "clabe.referencia": 1 }, { unique: true, partialFilterExpression: { "clabe.referencia": { $type: "string" } }, name: "contratos_clabe_uniq" });
   await db.collection("contratos").createIndex({ propietarioId: 1, estado: 1, fechaFin: 1 }, { name: "contratos_alcance_idx" });
+  await db.collection("cargos").createIndex({ contratoId: 1, periodo: 1 }, { unique: true, name: "cargos_contrato_periodo_uniq" });
+  await db.collection("cargos").createIndex({ estado: 1, vence: 1 }, { name: "cargos_estado_vence_idx" });
+  await db.collection("cargos").createIndex({ propietarioId: 1, periodo: 1 }, { name: "cargos_alcance_idx" });
   await db.collection("unidades").createIndex({ propiedadId: 1, identificador: 1 }, { unique: true });
   for (const [nombre, docs] of Object.entries(conjuntos)) {
     if (docs.length) await db.collection(nombre).bulkWrite(docs.map((d) => ({ replaceOne: { filter: { _id: d._id }, replacement: d, upsert: true } })));

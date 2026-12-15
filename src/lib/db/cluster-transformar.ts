@@ -50,3 +50,16 @@ export const contratoDeDoc = (d: DocContrato): Contrato => ({
 });
 /** propietarioId no existe en la fila SQL: se resuelve por unidad → propiedad al leer. */
 export const contratoDeFila = (f: FilaContrato, propietarioId: string): Contrato => contratoDeDoc(docDeContratoFila(f, propietarioId));
+
+export type FilaCargo = {
+  id: string; contrato_id: string; periodo: string; monto: number | string; vence: string; estado: "pendiente" | "pagado" | "parcial" | "vencido";
+  recordatorios_enviados: number; created_at?: string;
+};
+export type DocCargoExport = {
+  _id: string; contratoId: string; unidadId: string; propietarioId: string; periodo: string; montoCentavos: number; vence: string;
+  estado: FilaCargo["estado"]; recordatoriosEnviados: number;
+};
+export const docDeCargoFila = (f: FilaCargo, unidadId: string, propietarioId: string): DocCargoExport => ({
+  _id: f.id, contratoId: f.contrato_id, unidadId, propietarioId, periodo: f.periodo, montoCentavos: aCentavos(f.monto), vence: f.vence,
+  estado: f.estado, recordatoriosEnviados: f.recordatorios_enviados,
+});
