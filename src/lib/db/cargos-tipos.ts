@@ -8,7 +8,7 @@ export type Cargo = {
 export type CargoConSaldo = Cargo & { pagado: number };
 
 /** Quién ejecuta una operación de escritura (equivale a contexto_actor del SQL). La autorización la decide la capa de arriba. */
-export type Ejecutor = { tipo: "usuario" | "agente" | "cron"; id: string | null };
+export type Ejecutor = { tipo: "usuario" | "agente" | "cron" | "webhook"; id: string | null };
 
 export type ResultadoGeneracion = { periodo: string; creados: number; yaExistian: number; omitidos: number };
 

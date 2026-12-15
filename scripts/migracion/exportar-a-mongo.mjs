@@ -10,6 +10,7 @@ import { createClient } from "@supabase/supabase-js";
 import {
   docDeConfiguracionFila, docDePropietarioFila, huella,
 } from "../../src/lib/db/transformar.ts";
+import { docDeEventoFila, docDePagoFila, docDePendienteFila } from "../../src/lib/db/pagos-transformar.ts";
 import {
   docDeCargoFila, docDeContratoFila, docDeInquilinoFila, docDePropiedadFila, docDeUnidadFila,
 } from "../../src/lib/db/cluster-transformar.ts";
@@ -34,6 +35,9 @@ const propiedades = await leer(sb.from("propiedades").select("id, nombre, direcc
 const unidades = await leer(sb.from("unidades").select("id, propiedad_id, identificador, estado"));
 const inquilinos = await leer(sb.from("inquilinos").select("id, nombre, telefono, email, aval_texto, aval_archivo"));
 const contratos = await leer(sb.from("contratos").select(CONTRATO));
+const pagos = await leer(sb.from("pagos").select("id, cargo_id, monto, fecha, metodo, comprobante_path, registrado_por, liquidacion_id, referencia, origen, created_at"));
+const pendientes = await leer(sb.from("pagos_pendientes").select("id, tipo, estado, contrato_id, cargo_id, clabe, monto, fecha, metodo, referencia, comprobante_path, nota, motivo, pago_id, creado_por, resuelto_por, resuelto_en, created_at"));
+const eventos = await leer(sb.from("eventos_pago").select("referencia, clabe, monto, resultado, payload, created_at"));
 const cargos = await leer(sb.from("cargos").select("id, contrato_id, periodo, monto, vence, estado, recordatorios_enviados"));
 
 const docsProps = (props ?? []).map(docDePropietarioFila);
@@ -44,12 +48,19 @@ const propDeUnidad = new Map(unidades.map((u) => [u.id, propDePropiedad.get(u.pr
 const unidadDeContrato = new Map(contratos.map((c) => [c.id, c.unidad_id]));
 const huerfanos = unidades.filter((u) => !propDeUnidad.get(u.id)).length + contratos.filter((c) => !propDeUnidad.get(c.unidad_id)).length
   + cargos.filter((c) => !propDeUnidad.get(unidadDeContrato.get(c.contrato_id))).length;
+const cargoPorId = new Map(cargos.map((c) => [c.id, c]));
+const ctxCargo = (cargoId) => { const c = cargoPorId.get(cargoId); const u = c && unidadDeContrato.get(c.contrato_id); return c && u ? { contratoId: c.contrato_id, unidadId: u, propietarioId: propDeUnidad.get(u) } : null; };
+const pagosHuerfanos = pagos.filter((p) => !ctxCargo(p.cargo_id)).length;
+if (pagosHuerfanos) fallar(`${pagosHuerfanos} pagos sin cargo resoluble: corrige los datos antes de migrar.`);
 if (huerfanos) fallar(`${huerfanos} unidades/contratos sin propietario resoluble: corrige los datos antes de migrar.`);
 const conjuntos = {
   propiedades: propiedades.map(docDePropiedadFila),
   unidades: unidades.map((u) => docDeUnidadFila(u, propDeUnidad.get(u.id))),
   inquilinos: inquilinos.map(docDeInquilinoFila),
   contratos: contratos.map((c) => docDeContratoFila(c, propDeUnidad.get(c.unidad_id))),
+  pagos: pagos.map((p) => docDePagoFila(p, ctxCargo(p.cargo_id))),
+  pagosPendientes: pendientes.map(docDePendienteFila),
+  eventosPago: eventos.map(docDeEventoFila),
   cargos: cargos.map((c) => { const u = unidadDeContrato.get(c.contrato_id); return docDeCargoFila(c, u, propDeUnidad.get(u)); }),
 };
 console.log(`Origen: ${docsProps.length} propietarios, configuración ${docCfg ? "sí" : "NO"}, ` + Object.entries(conjuntos).map(([k, v]) => `${v.length} ${k}`).join(", ") + ".");
@@ -74,6 +85,11 @@ try {
   await db.collection("cargos").createIndex({ contratoId: 1, periodo: 1 }, { unique: true, name: "cargos_contrato_periodo_uniq" });
   await db.collection("cargos").createIndex({ estado: 1, vence: 1 }, { name: "cargos_estado_vence_idx" });
   await db.collection("cargos").createIndex({ propietarioId: 1, periodo: 1 }, { name: "cargos_alcance_idx" });
+  await db.collection("pagos").createIndex({ cargoId: 1 }, { name: "pagos_cargo_idx" });
+  await db.collection("pagos").createIndex({ cargoId: 1, referencia: 1 }, { unique: true, partialFilterExpression: { origen: "webhook", referencia: { $type: "string" } }, name: "pagos_webhook_ref_uniq" });
+  await db.collection("pagos").createIndex({ propietarioId: 1, fecha: 1 }, { name: "pagos_alcance_idx" });
+  await db.collection("pagos").createIndex({ liquidacionId: 1 }, { name: "pagos_liquidacion_idx" });
+  await db.collection("pagosPendientes").createIndex({ estado: 1, creadoEn: -1 }, { name: "pendientes_estado_idx" });
   await db.collection("unidades").createIndex({ propiedadId: 1, identificador: 1 }, { unique: true });
   for (const [nombre, docs] of Object.entries(conjuntos)) {
     if (docs.length) await db.collection(nombre).bulkWrite(docs.map((d) => ({ replaceOne: { filter: { _id: d._id }, replacement: d, upsert: true } })));

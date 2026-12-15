@@ -112,3 +112,24 @@ Capa de datos entregada (sin cambiar pantallas, por la misma razón del §8): `s
 - **Puertos hacia pagos**: el saldo y «¿tiene pagos?» salen de `pagadoPorCargo`; hoy lo respondería Postgres, y cuando migren pagos pasa a Mongo. Es el único acoplamiento: el siguiente paso (pagos) lo cierra.
 - La exportación ya incluye `cargos` (con índices y verificación por huella; aborta si un cargo no resuelve su propietario).
 - Pendiente (otras etapas): `recordatorios_log` / `register_reminder_sent` y las vistas de cobranza; la transacción real de Atlas para operaciones que escriban cargo + bitácora.
+
+## 10. Pagos, comprobantes, conciliación y webhook
+
+Capa de datos entregada (sin cambiar pantallas): `src/lib/db/pagos-*.ts` y `transaccion-mongo.ts`. Cierra el acoplamiento de cargos: `pagadoPorCargoMongo` reemplaza al puerto.
+
+**Reglas portadas** (todas con pruebas): `register_payment`, `delete_payment`, `mark_charge_paid`, `receive_payment_webhook`, `submit_payment_proof`, `confirm_payment_proof`, `reject_payment_proof`, `assign_pending_payment`, `discard_pending_payment`, y los triggers que las acompañan:
+- un pago no excede el saldo del cargo; la fecha no puede ser futura; el estado del cargo se recalcula en cada alta/baja de pago (orden pagado > vencido > parcial > pendiente);
+- un pago de una liquidación pagada está **congelado** (no se elimina);
+- webhook: idempotente por referencia (el `_id` del evento es la referencia), concilia por CLABE de un contrato **activo**, aplica **FIFO** (vence, periodo) y deja el sobrante como pendiente `excedente`; sin contrato → `sin_match`;
+- confirmar, rechazar, asignar y descartar solo los decide una **persona** (`Ejecutor.tipo === "usuario"`); un agente o el webhook reciben `solo_humano`;
+- `pagos_pendientes` solo lo lee un admin (como su política RLS).
+
+**Atomicidad (lo más delicado):** en Postgres cada función es una transacción con `for update` sobre el cargo. En Mongo cada operación corre en `enTransaccion`: una transacción de Atlas (`withTransaction`, snapshot + `majority`) en la que **todas** las colecciones (pagos, pendientes, eventos, cargos, bitácora) comparten la sesión, y que reintenta los errores transitorios. Para que dos pagos concurrentes sobre el mismo cargo choquen (equivalente al `for update`), cada cambio reescribe el cargo con `version + 1`. Si algo falla a medias (por ejemplo, la bitácora), no queda ningún cambio: está probado con un doble transaccional.
+- Un detalle de Mongo: un error de clave duplicada **aborta** la transacción, por eso el webhook primero consulta el evento y, si aun así pierde una carrera de inserción (11000), reintenta toda la operación una vez y devuelve el resultado ya guardado.
+
+**Exportación:** ahora copia `pagos`, `pagosPendientes` y `eventosPago` (con `_id` = referencia, para conservar la idempotencia histórica), crea los índices (único parcial de referencia webhook, alcance, estado) y aborta si algún pago no resuelve su cargo/propietario.
+
+**Pendiente antes del corte:**
+1. Probar `enTransaccionMongo` y los reintentos contra un **Atlas real** (replica set): hoy se prueba con dobles.
+2. La estampa `liquidacionId` en pagos la hará la etapa de **liquidaciones** (hoy solo se respeta si ya existe).
+3. Aprobaciones de gasto, recordatorios y mensajes siguen en sus etapas.

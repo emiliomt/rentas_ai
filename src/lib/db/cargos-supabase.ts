@@ -14,13 +14,19 @@ const COLS = "id, contrato_id, periodo, monto, vence, estado, recordatorios_envi
 
 /** Mensajes de las funciones SQL → mismos códigos que la versión Mongo. */
 export function errorDeFuncion(e: { code?: string; message: string }): Error {
-  if (e.code === "42501") return new ErrorNegocio("sin_permiso", "No tienes permiso para esta operación.");
+  if (e.code === "42501") return /Solo una persona/.test(e.message) ? new ErrorNegocio("solo_humano", e.message) : new ErrorNegocio("sin_permiso", "No tienes permiso para esta operación.");
+  if (e.code === "23514" || e.code === "check_violation") {
+    if (/excede el saldo/.test(e.message)) return new ErrorNegocio("excede_saldo", e.message);
+    if (/liquidación pagada/.test(e.message)) return new ErrorNegocio("congelado", e.message);
+  }
   if (e.code === "P0001") {
     const m = e.message;
     if (/primer día del mes|meses futuros/.test(m)) return new ErrorNegocio("periodo_invalido", m);
     if (/no existe/.test(m)) return new ErrorNegocio("no_encontrado", m);
     if (/Ya se pagó más/.test(m)) return new ErrorNegocio("monto_menor_pagado", m);
-    if (/ya tiene pagos/.test(m)) return new ErrorNegocio("dependientes", m);
+    if (/ya tiene pagos|tiene comprobantes/.test(m)) return new ErrorNegocio("dependientes", m);
+    if (/ya fue resuelto/.test(m)) return new ErrorNegocio("ya_resuelto", m);
+    if (/excede el saldo/.test(m)) return new ErrorNegocio("excede_saldo", m);
     return new ErrorNegocio("datos_invalidos", m);
   }
   return new Error(e.message);

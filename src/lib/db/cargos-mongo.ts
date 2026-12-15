@@ -9,11 +9,13 @@ import { MINUTOS_ACCION, type Cargo, type CargoConSaldo, type EstadoCargo, type 
 export type DocCargo = {
   _id: string; contratoId: string; unidadId: string; propietarioId: string;
   periodo: string; montoCentavos: number; vence: string; estado: EstadoCargo; recordatoriosEnviados: number;
+  /** Contador que se incrementa en cada cambio de pagos del cargo: fuerza conflicto de escritura entre transacciones concurrentes (equivale al `for update`). */
+  version?: number;
 };
 
 /** Entrada de la bitácora append-only (colección `accionesLog`, equivale a action_log). */
 export type EntradaBitacora = {
-  tipo: string; ejecutor: Ejecutor; unidadId: string | null; contratoId: string | null; minutos: number; payload: Record<string, unknown>;
+  tipo: string; ejecutor: Ejecutor; unidadId: string | null; contratoId: string | null; minutos: number; payload: Record<string, unknown>; aprobadoPor?: string | null;
 };
 
 export type PuertosCargos = {
