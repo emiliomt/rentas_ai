@@ -133,3 +133,20 @@ Capa de datos entregada (sin cambiar pantallas): `src/lib/db/pagos-*.ts` y `tran
 1. Probar `enTransaccionMongo` y los reintentos contra un **Atlas real** (replica set): hoy se prueba con dobles.
 2. La estampa `liquidacionId` en pagos la hará la etapa de **liquidaciones** (hoy solo se respeta si ya existe).
 3. Aprobaciones de gasto, recordatorios y mensajes siguen en sus etapas.
+
+## 11. Gastos, aprobación del propietario y liquidaciones
+
+Capa de datos entregada (sin cambiar pantallas): `src/lib/db/liquidacion-*.ts`, `agente.ts` y `transaccion-mongo.ts` (`enTransaccionLiqMongo`).
+
+**Reglas portadas** (29 pruebas, además de paridad de lectura y de argumentos RPC con la versión Supabase): `register_expense`, `update_expense`, `delete_expense`, `request_expense_approval`, `get_expense_approval`, `decide_expense_approval`, `generate_settlement`, `delete_settlement_draft` y `marcar_liquidacion_pagada`.
+- **Umbral de aprobación**: un gasto cobrable mayor a `configuracion.umbralAprobacionGastoCentavos` (2,000 MXN por defecto) queda `pendiente_aprobacion_propietario` y no entra a la liquidación (se informa aparte). Editarlo conserva la aprobación solo si el monto no cambió; si cambió, vuelve a pendiente e invalida el enlace vigente.
+- **Enlace del propietario** (sin sesión): token de 256 bits, en la base solo su SHA-256; un solo enlace válido por gasto, vigencia 1–30 días, un solo uso. Aprobar/rechazar deja `owner:<propietarioId>` en el gasto y en la bitácora (`aprobadoPor`); rechazar deja de cobrarle el gasto.
+- **Generar liquidación**: periodo día 1 y no futuro; modelo comercial del propietario con foto (`comisionTipo/Valor/Tope/Pct`) en el documento; saldo anterior = neto negativo de la liquidación previa; `sin_movimientos` si es nueva y todo es cero; no recalcula periodos pagados; exige cerrar antes el borrador anterior.
+- **Marcar pagada** (atómico): el monto debe igualar el neto, la referencia es obligatoria si hay transferencia, y la liquidación debe estar vigente (`desactualizada` si cambió algo). Estampa `liquidacionId` en los pagos y gastos incluidos: **con esto se cierra el ciclo del «congelado»** de pagos (§10 pendiente 2).
+
+**Exportación:** ahora copia `gastos` (con `propietarioId` desnormalizado), `aprobacionesGasto` (conserva `tokenHash`, así los enlaces ya enviados siguen valiendo), `liquidaciones` y el umbral de configuración; crea los índices (`token` único, `propietario+periodo` único, alcance) y aborta si un gasto no resuelve su propietario.
+
+**Responsabilidades que pasan a la capa HTTP en el corte:**
+- Las funciones SQL negaban a un agente ciertas acciones con `contexto_actor(..., false)`. Los repositorios Mongo asumen que **quien llama ya fue autorizado**, salvo las reglas «solo humano». La lista permitida del rol `agent` (`create_incident, generate_settlement, list_overdue_charges, normalizar_telefono_wa, queue_message`) vive ahora en `src/lib/db/agente.ts`; una prueba la compara contra los `GRANT` de las migraciones para que no diverja. El endpoint que atienda a n8n debe consultarla (`agentePuede`) antes de invocar un repositorio.
+
+**Pendiente:** probar `enTransaccionLiqMongo` contra un Atlas real; incidencias, applicants, mensajes/cola, `action_log` y recordatorios; y el corte único.

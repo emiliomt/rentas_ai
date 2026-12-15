@@ -1,5 +1,6 @@
 import type { ColeccionEscritura } from "./cluster-mongo";
 import type { ColeccionesPagos, PuertosPagos } from "./pagos-mongo";
+import type { ColeccionesLiq } from "./liquidacion-mongo";
 
 /** Subconjunto del driver de MongoDB que usa el adaptador (permite probarlo con un doble). */
 export interface SesionLike { withTransaction<T>(fn: () => Promise<T>, opciones?: Record<string, unknown>): Promise<T>; endSession(): Promise<void> }
@@ -32,6 +33,27 @@ export const colecciones = (db: DbLike, sesion?: SesionLike): ColeccionesPagos =
   eventos: conSesion(db.collection(NOMBRES.eventos), sesion), cargos: conSesion(db.collection(NOMBRES.cargos), sesion),
   contratos: conSesion(db.collection(NOMBRES.contratos), sesion), accionesLog: conSesion(db.collection(NOMBRES.accionesLog), sesion),
 });
+
+/** Transacción de Atlas genérica: `construir(sesion)` arma las colecciones de la operación, todas con la misma sesión. */
+export function transaccionGenerica<C>(client: ClienteLike, construir: (sesion: SesionLike) => C) {
+  return async <T,>(fn: (c: C) => Promise<T>): Promise<T> => {
+    const sesion = client.startSession();
+    try {
+      return await sesion.withTransaction(() => fn(construir(sesion)), { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary" });
+    } finally {
+      await sesion.endSession();
+    }
+  };
+}
+
+/** Colecciones de gastos y liquidaciones (nombres de colección en Mongo). */
+export const coleccionesLiq = (db: DbLike, sesion?: SesionLike): ColeccionesLiq => ({
+  gastos: conSesion(db.collection("gastos"), sesion), aprobaciones: conSesion(db.collection("aprobacionesGasto"), sesion),
+  liquidaciones: conSesion(db.collection("liquidaciones"), sesion), pagos: conSesion(db.collection("pagos"), sesion),
+  propietarios: conSesion(db.collection("propietarios"), sesion), unidades: conSesion(db.collection("unidades"), sesion),
+  propiedades: conSesion(db.collection("propiedades"), sesion), accionesLog: conSesion(db.collection("accionesLog"), sesion),
+});
+export const enTransaccionLiqMongo = (client: ClienteLike, db: DbLike) => transaccionGenerica(client, (s) => coleccionesLiq(db, s));
 
 /**
  * Transacción de Atlas (requiere replica set). `withTransaction` reintenta solo los errores transitorios

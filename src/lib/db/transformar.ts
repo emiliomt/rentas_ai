@@ -16,7 +16,7 @@ export type DocPropietario = {
   comisionColocacionCentavos: number;
   creadoEn?: string; actualizadoEn?: string;
 };
-export type DocConfiguracion = { _id: "global"; comisionDefaultPct: number; diasGracia: number; diasAvisoPrevio: number };
+export type DocConfiguracion = { _id: "global"; comisionDefaultPct: number; diasGracia: number; diasAvisoPrevio: number; umbralAprobacionGastoCentavos?: number };
 
 export const aCentavos = (mxn: number | string): number => Math.round(Number(mxn) * 100);
 export const deCentavos = (c: number): number => c / 100;

@@ -8,9 +8,11 @@
 // Variables: NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (solo servidor; nunca se imprime), MONGODB_URI, MONGODB_DB (opcional).
 import { createClient } from "@supabase/supabase-js";
 import {
-  docDeConfiguracionFila, docDePropietarioFila, huella,
+  aCentavos, docDeConfiguracionFila, docDePropietarioFila, huella,
 } from "../../src/lib/db/transformar.ts";
 import { docDeEventoFila, docDePagoFila, docDePendienteFila } from "../../src/lib/db/pagos-transformar.ts";
+import { docDeAprobacionFila, docDeGastoFila, docDeLiquidacionFila } from "../../src/lib/db/liquidacion-transformar.ts";
+import { INDICES_LIQUIDACION } from "../../src/lib/db/liquidacion-indices.ts";
 import {
   docDeCargoFila, docDeContratoFila, docDeInquilinoFila, docDePropiedadFila, docDeUnidadFila,
 } from "../../src/lib/db/cluster-transformar.ts";
@@ -30,7 +32,7 @@ const COLS = "id, nombre, email, telefono, rfc, clabe, tipo_comision, comision_v
 const CONTRATO = "id, unidad_id, inquilino_id, renta_mensual, deposito, dia_pago, fecha_inicio, fecha_fin, archivo_pdf, estado, tiene_garantia, garantia_pct, garantia_tope_meses, proveedor_garantia, poliza_numero, poliza_vigencia, clabe_referencia, clabe_proveedor";
 const leer = async (q) => { const { data, error } = await q; if (error) fallar(`No se pudo leer Supabase: ${error.message}`); return data ?? []; };
 const props = await leer(sb.from("propietarios").select(COLS));
-const cfg = (await leer(sb.from("configuracion").select("comision_default_pct, dias_gracia, dias_aviso_previo").eq("id", 1)))[0] ?? null;
+const cfg = (await leer(sb.from("configuracion").select("comision_default_pct, dias_gracia, dias_aviso_previo, umbral_aprobacion_gasto").eq("id", 1)))[0] ?? null;
 const propiedades = await leer(sb.from("propiedades").select("id, nombre, direccion, ciudad, propietario_id"));
 const unidades = await leer(sb.from("unidades").select("id, propiedad_id, identificador, estado"));
 const inquilinos = await leer(sb.from("inquilinos").select("id, nombre, telefono, email, aval_texto, aval_archivo"));
@@ -38,10 +40,13 @@ const contratos = await leer(sb.from("contratos").select(CONTRATO));
 const pagos = await leer(sb.from("pagos").select("id, cargo_id, monto, fecha, metodo, comprobante_path, registrado_por, liquidacion_id, referencia, origen, created_at"));
 const pendientes = await leer(sb.from("pagos_pendientes").select("id, tipo, estado, contrato_id, cargo_id, clabe, monto, fecha, metodo, referencia, comprobante_path, nota, motivo, pago_id, creado_por, resuelto_por, resuelto_en, created_at"));
 const eventos = await leer(sb.from("eventos_pago").select("referencia, clabe, monto, resultado, payload, created_at"));
+const gastos = await leer(sb.from("gastos").select("id, unidad_id, concepto, categoria, monto, fecha, proveedor, comprobante_path, cobrar_a_propietario, registrado_por, liquidacion_id, aprobacion, aprobacion_por, aprobacion_en, aprobacion_nota, created_at"));
+const aprobaciones = await leer(sb.from("aprobaciones_gasto").select("id, gasto_id, token_hash, expira_en, usada_en, decision, creada_por, created_at"));
+const liquidaciones = await leer(sb.from("liquidaciones").select("id, propietario_id, periodo, rentas_cobradas, comision_pct, comision_tipo, comision_valor, comision_tope, comision, gastos, saldo_anterior, neto, estado, fecha_pago, pagada_por, monto_transferido, referencia_pago, created_at, updated_at"));
 const cargos = await leer(sb.from("cargos").select("id, contrato_id, periodo, monto, vence, estado, recordatorios_enviados"));
 
 const docsProps = (props ?? []).map(docDePropietarioFila);
-const docCfg = cfg ? docDeConfiguracionFila(cfg) : null;
+const docCfg = cfg ? { ...docDeConfiguracionFila(cfg), umbralAprobacionGastoCentavos: aCentavos(cfg.umbral_aprobacion_gasto ?? 2000) } : null;
 // propietarioId se desnormaliza (unidad → propiedad → propietario): reemplaza a las políticas RLS por tabla.
 const propDePropiedad = new Map(propiedades.map((p) => [p.id, p.propietario_id]));
 const propDeUnidad = new Map(unidades.map((u) => [u.id, propDePropiedad.get(u.propiedad_id)]));
@@ -53,6 +58,8 @@ const ctxCargo = (cargoId) => { const c = cargoPorId.get(cargoId); const u = c &
 const pagosHuerfanos = pagos.filter((p) => !ctxCargo(p.cargo_id)).length;
 if (pagosHuerfanos) fallar(`${pagosHuerfanos} pagos sin cargo resoluble: corrige los datos antes de migrar.`);
 if (huerfanos) fallar(`${huerfanos} unidades/contratos sin propietario resoluble: corrige los datos antes de migrar.`);
+const gastosHuerfanos = gastos.filter((g) => !propDeUnidad.get(g.unidad_id)).length;
+if (gastosHuerfanos) fallar(`${gastosHuerfanos} gastos sin propietario resoluble: corrige los datos antes de migrar.`);
 const conjuntos = {
   propiedades: propiedades.map(docDePropiedadFila),
   unidades: unidades.map((u) => docDeUnidadFila(u, propDeUnidad.get(u.id))),
@@ -61,6 +68,9 @@ const conjuntos = {
   pagos: pagos.map((p) => docDePagoFila(p, ctxCargo(p.cargo_id))),
   pagosPendientes: pendientes.map(docDePendienteFila),
   eventosPago: eventos.map(docDeEventoFila),
+  gastos: gastos.map((g) => docDeGastoFila(g, propDeUnidad.get(g.unidad_id))),
+  aprobacionesGasto: aprobaciones.map(docDeAprobacionFila),
+  liquidaciones: liquidaciones.map(docDeLiquidacionFila),
   cargos: cargos.map((c) => { const u = unidadDeContrato.get(c.contrato_id); return docDeCargoFila(c, u, propDeUnidad.get(u)); }),
 };
 console.log(`Origen: ${docsProps.length} propietarios, configuración ${docCfg ? "sí" : "NO"}, ` + Object.entries(conjuntos).map(([k, v]) => `${v.length} ${k}`).join(", ") + ".");
@@ -90,6 +100,8 @@ try {
   await db.collection("pagos").createIndex({ propietarioId: 1, fecha: 1 }, { name: "pagos_alcance_idx" });
   await db.collection("pagos").createIndex({ liquidacionId: 1 }, { name: "pagos_liquidacion_idx" });
   await db.collection("pagosPendientes").createIndex({ estado: 1, creadoEn: -1 }, { name: "pendientes_estado_idx" });
+  const NOMBRE_COL = { gastos: "gastos", aprobaciones: "aprobacionesGasto", liquidaciones: "liquidaciones" };
+  for (const i of INDICES_LIQUIDACION) await db.collection(NOMBRE_COL[i.coleccion]).createIndex(i.llave, i.opciones);
   await db.collection("unidades").createIndex({ propiedadId: 1, identificador: 1 }, { unique: true });
   for (const [nombre, docs] of Object.entries(conjuntos)) {
     if (docs.length) await db.collection(nombre).bulkWrite(docs.map((d) => ({ replaceOne: { filter: { _id: d._id }, replacement: d, upsert: true } })));

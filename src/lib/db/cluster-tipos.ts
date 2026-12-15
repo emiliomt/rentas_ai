@@ -2,7 +2,7 @@ import type { Actor } from "./tipos";
 
 /** Error de reglas de negocio con código estable (igual en Supabase y Mongo) y mensaje curado en es-MX. */
 export class ErrorNegocio extends Error {
-  constructor(public codigo: "activo_duplicado" | "dependientes" | "no_encontrado" | "clabe_protegida" | "datos_invalidos" | "sin_permiso" | "periodo_invalido" | "monto_menor_pagado" | "excede_saldo" | "congelado" | "ya_resuelto" | "solo_humano", mensaje: string) {
+  constructor(public codigo: "activo_duplicado" | "dependientes" | "no_encontrado" | "clabe_protegida" | "datos_invalidos" | "sin_permiso" | "periodo_invalido" | "monto_menor_pagado" | "excede_saldo" | "congelado" | "ya_resuelto" | "solo_humano" | "liquidacion_previa_abierta" | "desactualizada" | "monto_no_coincide" | "sin_movimientos" | "enlace_invalido", mensaje: string) {
     super(mensaje);
     this.name = "ErrorNegocio";
   }
