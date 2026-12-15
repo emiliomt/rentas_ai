@@ -3,7 +3,8 @@ import { aCentavos, deCentavos } from "./transformar.ts";
 
 export type FilaPropiedad = { id: string; nombre: string; direccion: string; ciudad: string; propietario_id: string; created_at?: string; updated_at?: string };
 export type FilaUnidad = { id: string; propiedad_id: string; identificador: string; estado: EstadoUnidad; created_at?: string; updated_at?: string };
-export type FilaInquilino = { id: string; nombre: string; telefono: string | null; email: string | null; aval_texto: string | null; aval_archivo: string | null; created_at?: string; updated_at?: string };
+export type FilaInquilino = { id: string; nombre: string; telefono: string | null; email: string | null; aval_texto: string | null; aval_archivo: string | null; created_at?: string; updated_at?: string;
+  ingreso_mensual_declarado?: number | string | null; ingreso_verificado?: boolean; empleador?: string | null; antiguedad_meses?: number | null; buro_resultado?: string | null; referencias?: unknown[] };
 export type FilaContrato = {
   id: string; unidad_id: string; inquilino_id: string; renta_mensual: number | string; deposito: number | string; dia_pago: number;
   fecha_inicio: string; fecha_fin: string; archivo_pdf: string | null; estado: EstadoContrato;
@@ -14,7 +15,12 @@ export type FilaContrato = {
 
 export type DocPropiedad = { _id: string; nombre: string; direccion: string; ciudad: string; propietarioId: string };
 export type DocUnidad = { _id: string; propiedadId: string; propietarioId: string; identificador: string; estado: EstadoUnidad };
-export type DocInquilino = { _id: string; nombre: string; telefono: string | null; email: string | null; avalTexto: string | null; avalArchivo: string | null };
+/** Datos de evaluación (Fase 5): solo ingreso, empleo, buró y referencias; nunca datos personales protegidos. Solo los ve un administrador. */
+export type PerfilInquilino = {
+  ingresoMensualCentavos: number | null; ingresoVerificado: boolean; empleador: string | null; antiguedadMeses: number | null;
+  buroResultado: string | null; referencias: unknown[];
+};
+export type DocInquilino = { _id: string; nombre: string; telefono: string | null; email: string | null; avalTexto: string | null; avalArchivo: string | null; perfil?: PerfilInquilino };
 export type DocContrato = {
   _id: string; propietarioId: string; unidadId: string; inquilinoId: string;
   rentaCentavos: number; depositoCentavos: number; diaPago: number; fechaInicio: string; fechaFin: string;
@@ -25,7 +31,15 @@ export type DocContrato = {
 
 export const docDePropiedadFila = (f: FilaPropiedad): DocPropiedad => ({ _id: f.id, nombre: f.nombre, direccion: f.direccion, ciudad: f.ciudad, propietarioId: f.propietario_id });
 export const docDeUnidadFila = (f: FilaUnidad, propietarioId: string): DocUnidad => ({ _id: f.id, propiedadId: f.propiedad_id, propietarioId, identificador: f.identificador, estado: f.estado });
-export const docDeInquilinoFila = (f: FilaInquilino): DocInquilino => ({ _id: f.id, nombre: f.nombre, telefono: f.telefono, email: f.email, avalTexto: f.aval_texto, avalArchivo: f.aval_archivo });
+export const docDeInquilinoFila = (f: FilaInquilino): DocInquilino => ({
+  _id: f.id, nombre: f.nombre, telefono: f.telefono, email: f.email, avalTexto: f.aval_texto, avalArchivo: f.aval_archivo,
+  ...(f.ingreso_verificado === undefined ? {} : {
+    perfil: {
+      ingresoMensualCentavos: f.ingreso_mensual_declarado == null ? null : aCentavos(f.ingreso_mensual_declarado), ingresoVerificado: f.ingreso_verificado,
+      empleador: f.empleador ?? null, antiguedadMeses: f.antiguedad_meses ?? null, buroResultado: f.buro_resultado ?? null, referencias: f.referencias ?? [],
+    },
+  }),
+});
 export const docDeContratoFila = (f: FilaContrato, propietarioId: string): DocContrato => ({
   _id: f.id, propietarioId, unidadId: f.unidad_id, inquilinoId: f.inquilino_id,
   rentaCentavos: aCentavos(f.renta_mensual), depositoCentavos: aCentavos(f.deposito), diaPago: f.dia_pago,

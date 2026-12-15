@@ -150,3 +150,27 @@ Capa de datos entregada (sin cambiar pantallas): `src/lib/db/liquidacion-*.ts`, 
 - Las funciones SQL negaban a un agente ciertas acciones con `contexto_actor(..., false)`. Los repositorios Mongo asumen que **quien llama ya fue autorizado**, salvo las reglas «solo humano». La lista permitida del rol `agent` (`create_incident, generate_settlement, list_overdue_charges, normalizar_telefono_wa, queue_message`) vive ahora en `src/lib/db/agente.ts`; una prueba la compara contra los `GRANT` de las migraciones para que no diverja. El endpoint que atienda a n8n debe consultarla (`agentePuede`) antes de invocar un repositorio.
 
 **Pendiente:** probar `enTransaccionLiqMongo` contra un Atlas real; incidencias, applicants, mensajes/cola, `action_log` y recordatorios; y el corte único.
+
+## 12. Incidencias, colocación de inquilinos y cola de mensajes
+
+Capa de datos entregada (sin cambiar pantallas): `src/lib/db/{incidencias,colocacion,mensajes}-{tipos,mongo,supabase}.ts`, `src/domain/evaluacion-aplicante.ts`, `operaciones-transformar.ts` y los adaptadores de transacción (`enTransaccionIncMongo`, `enTransaccionColocacionMongo`, `enTransaccionMsgMongo`). 36 pruebas nuevas (283 → 286 en total con las de exportación), con paridad de lectura y de argumentos RPC contra Supabase.
+
+**Incidencias.** Portan `create_incident`, `update_incident`, `delete_incident` y el trigger `trg_incidencia_resuelta` (`resueltaEn` se fija al resolver/cerrar, conserva la fecha original y se limpia al reabrir). `propietarioId` se desnormaliza desde la unidad (el propietario ve las de sus unidades, sin RLS). Es la única escritura de esta área que puede hacer un agente.
+
+**Colocación.** Portan las diez funciones de la migración 17. La evaluación (`calcularEvaluacion`) es un espejo exacto de `calcular_evaluacion`, con las cuatro reglas configurables que ahora viven en `configuracion.colocacion` (valores por defecto 3×, buró, 2 referencias, 6 meses). Reglas clave:
+- **Toda escritura es solo de personas** (`solo_humano` para agentes/sistema); la decisión de aprobar o rechazar nunca es automática, queda el checklist del momento (`evaluacionAlDecidir`) y la bitácora con `aprobadoPor`.
+- Solo se capturan los campos permitidos (cualquier otro, p. ej. edad o estado civil, se rechaza) y una prueba vigila que el documento no los tenga.
+- Aprobar sin cumplir todas las reglas exige justificación; rechazar exige motivo; tras la decisión los datos ya no cambian.
+- Convertir a contrato crea el **inquilino con su perfil de evaluación** y el contrato en **borrador** dentro de una transacción; un índice único parcial garantiza un solo aplicante «en contrato» por unidad.
+- Solo un administrador ve aplicantes (datos personales de terceros). Los documentos siguen en el almacenamiento privado bajo `aplicantes/{id}/…` (R2 tras el corte).
+
+**Mensajes (cola de WhatsApp).** Portan `queue_message`, `approve_messages`, `discard_message`, `retry_message`, `mark_message_sent_manually`, `begin_message_send`, `mark_message_sent` y `mark_message_failed`.
+- **Un agente solo crea borradores**; aprobar, descartar, reintentar y marcar envío manual son de personas. `comenzarEnvio` solo reserva mensajes **aprobados**, evita el doble envío (reserva de 10 minutos con conflicto de escritura transaccional) y los cambios de estado son atómicos con su bitácora.
+- `encolar` es idempotente por `dedupeKey` (índice único parcial); si dos inserciones compiten, una clave duplicada aborta la transacción y se reintenta una vez devolviendo el borrador existente.
+- El teléfono se normaliza al formato wa.me con la misma regla de `domain/recordatorios`.
+
+**Exportación:** ahora copia `incidencias` (con `propietarioId`), `mensajes`, `aplicantes`, el perfil de evaluación de `inquilinos` y las reglas de colocación de `configuracion`; crea sus índices y aborta si una incidencia no resuelve su propietario.
+
+**Responsabilidades que pasan a la capa HTTP en el corte:** `create_incident` y `queue_message` son las únicas operaciones de estas áreas en la lista permitida de n8n (`agente.ts`); el endpoint debe rechazar cualquier otra. Las operaciones `comenzarEnvio`/`marcarEnviado`/`marcarFallido` solo las invoca el servidor de la app.
+
+**Pendiente:** probar las tres transacciones contra un Atlas real; `action_log` (colección `accionesLog` solo inserción, índices y vistas de minutos ahorrados), recordatorios (`recordatorios_log`), y el corte único.

@@ -16,7 +16,10 @@ export type DocPropietario = {
   comisionColocacionCentavos: number;
   creadoEn?: string; actualizadoEn?: string;
 };
-export type DocConfiguracion = { _id: "global"; comisionDefaultPct: number; diasGracia: number; diasAvisoPrevio: number; umbralAprobacionGastoCentavos?: number };
+export type DocConfiguracion = { _id: "global"; comisionDefaultPct: number; diasGracia: number; diasAvisoPrevio: number; umbralAprobacionGastoCentavos?: number;
+  /** Reglas de evaluación de aplicantes (0 / false = no se exige). Ausente = valores por defecto. */
+  colocacion?: { ingresoMultiplo: number; buroSinGraves: boolean; minReferencias: number; antiguedadMinMeses: number };
+};
 
 export const aCentavos = (mxn: number | string): number => Math.round(Number(mxn) * 100);
 export const deCentavos = (c: number): number => c / 100;

@@ -1,6 +1,9 @@
 import type { ColeccionEscritura } from "./cluster-mongo";
 import type { ColeccionesPagos, PuertosPagos } from "./pagos-mongo";
 import type { ColeccionesLiq } from "./liquidacion-mongo";
+import type { ColeccionesInc } from "./incidencias-mongo";
+import type { ColeccionesMsg } from "./mensajes-mongo";
+import type { ColeccionesColocacion } from "./colocacion-mongo";
 
 /** Subconjunto del driver de MongoDB que usa el adaptador (permite probarlo con un doble). */
 export interface SesionLike { withTransaction<T>(fn: () => Promise<T>, opciones?: Record<string, unknown>): Promise<T>; endSession(): Promise<void> }
@@ -53,6 +56,23 @@ export const coleccionesLiq = (db: DbLike, sesion?: SesionLike): ColeccionesLiq 
   propietarios: conSesion(db.collection("propietarios"), sesion), unidades: conSesion(db.collection("unidades"), sesion),
   propiedades: conSesion(db.collection("propiedades"), sesion), accionesLog: conSesion(db.collection("accionesLog"), sesion),
 });
+export const coleccionesInc = (db: DbLike, sesion?: SesionLike): ColeccionesInc => ({
+  incidencias: conSesion(db.collection("incidencias"), sesion), unidades: conSesion(db.collection("unidades"), sesion), accionesLog: conSesion(db.collection("accionesLog"), sesion),
+});
+export const enTransaccionIncMongo = (client: ClienteLike, db: DbLike) => transaccionGenerica(client, (s) => coleccionesInc(db, s));
+
+export const coleccionesMsg = (db: DbLike, sesion?: SesionLike): ColeccionesMsg => ({
+  mensajes: conSesion(db.collection("mensajes"), sesion), cargos: conSesion(db.collection("cargos"), sesion), contratos: conSesion(db.collection("contratos"), sesion),
+  accionesLog: conSesion(db.collection("accionesLog"), sesion),
+});
+export const enTransaccionMsgMongo = (client: ClienteLike, db: DbLike) => transaccionGenerica(client, (s) => coleccionesMsg(db, s));
+
+export const coleccionesColocacion = (db: DbLike, sesion?: SesionLike): ColeccionesColocacion => ({
+  aplicantes: conSesion(db.collection("aplicantes"), sesion), unidades: conSesion(db.collection("unidades"), sesion), inquilinos: conSesion(db.collection("inquilinos"), sesion),
+  contratos: conSesion(db.collection("contratos"), sesion), configuracion: conSesion(db.collection("configuracion"), sesion), accionesLog: conSesion(db.collection("accionesLog"), sesion),
+});
+export const enTransaccionColocacionMongo = (client: ClienteLike, db: DbLike) => transaccionGenerica(client, (s) => coleccionesColocacion(db, s));
+
 export const enTransaccionLiqMongo = (client: ClienteLike, db: DbLike) => transaccionGenerica(client, (s) => coleccionesLiq(db, s));
 
 /**
