@@ -19,8 +19,9 @@ const db = {
     { id: "u-admin", rol: "admin", propietario_id: null, nombre: "Operador" },
     { id: "u-maria", rol: "propietario", propietario_id: MARIA, nombre: "María Garza" },
   ],
-  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [], recordatorios_log: [], pagos_pendientes: [], eventos_pago: [], aprobaciones_gasto: [], outbound_messages: [],
-  configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3, dias_aviso_previo: 3, datos_pago: null, umbral_aprobacion_gasto: 2000, dia_liquidacion: 20 }],
+  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [], recordatorios_log: [], pagos_pendientes: [], eventos_pago: [], aprobaciones_gasto: [], outbound_messages: [], applicants: [],
+  configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3, dias_aviso_previo: 3, datos_pago: null, umbral_aprobacion_gasto: 2000, dia_liquidacion: 20,
+    colocacion_ingreso_multiplo: 3, colocacion_buro_sin_graves: true, colocacion_min_referencias: 2, colocacion_antiguedad_min_meses: 6 }],
 };
 const storage = new Set();
 
@@ -204,7 +205,7 @@ function hayHijos(tabla, fila) {
 // ---------- Funciones de Postgres (Fase 1): equivalentes SIMULADOS de supabase/migrations/…013 ----------
 // La fuente de verdad es el SQL (probado en supabase/tests/funciones.sql). Estas copias solo permiten ejercitar la UI.
 db.action_log = [];
-const PROTEGIDAS = new Set(["pagos", "cargos", "gastos", "incidencias", "liquidaciones", "recordatorios_log", "action_log", "pagos_pendientes", "eventos_pago", "aprobaciones_gasto", "outbound_messages"]);
+const PROTEGIDAS = new Set(["pagos", "cargos", "gastos", "incidencias", "liquidaciones", "recordatorios_log", "action_log", "pagos_pendientes", "eventos_pago", "aprobaciones_gasto", "outbound_messages", "applicants"]);
 const MINUTOS = { charges_generated: 5, charge_created: 0, charge_updated: 2, charge_deleted: 1, charge_states_updated: 0, payment_registered: 3, payment_deleted: 2,
   expense_registered: 4, expense_updated: 2, expense_deleted: 1, incident_created: 5, incident_updated: 2, incident_deleted: 1,
   clabe_assigned: 2, payment_unmatched: 0, payment_proof_submitted: 2, payment_proof_confirmed: 2, payment_proof_rejected: 1, pending_payment_assigned: 2, pending_payment_discarded: 1,
@@ -230,7 +231,110 @@ function logAccion(a, tipo, unidad, contrato, payload, args) {
 const infoCargo = (id) => { const ca = db.cargos.find((x) => x.id === id); const co = ca && db.contratos.find((x) => x.id === ca.contrato_id); return ca && co ? { ca, co } : null; };
 const actorUuid = (a) => (/^[0-9a-f-]{36}$/.test(a.id) ? a.id : null);
 
+function evaluar(f) { // misma lógica que calcular_evaluacion (SQL)
+  const c = db.configuracion[0]; const reglas = [];
+  const m = Number(c.colocacion_ingreso_multiplo); const renta = f.renta_propuesta == null ? null : Number(f.renta_propuesta);
+  const ing = f.ingreso_mensual_declarado == null ? null : Number(f.ingreso_mensual_declarado);
+  let cumple = true, det = "Regla desactivada";
+  if (m > 0) { if (renta == null) { cumple = false; det = "Falta capturar la renta propuesta"; } else if (ing == null) { cumple = false; det = "Falta capturar el ingreso mensual"; } else { cumple = ing >= m * renta; det = `Ingreso ${ing} vs. ${m * renta} requeridos`; } }
+  reglas.push({ clave: "ingreso", regla: "Ingreso suficiente", requisito: `Ingreso mensual ≥ ${m}× la renta`, activa: m > 0, cumple, detalle: det });
+  cumple = true; det = "Regla desactivada";
+  if (c.colocacion_buro_sin_graves) { if (!f.buro_resultado) { cumple = false; det = "Falta el resultado de buró"; } else { cumple = f.buro_resultado !== "atrasos_graves"; det = f.buro_resultado; } }
+  reglas.push({ clave: "buro", regla: "Buró sin atrasos graves", requisito: "Sin atrasos graves en buró", activa: !!c.colocacion_buro_sin_graves, cumple, detalle: det });
+  const n = (f.referencias ?? []).filter((r) => String(r.nombre ?? "").trim() && String(r.telefono ?? "").trim()).length; const minr = Number(c.colocacion_min_referencias);
+  reglas.push({ clave: "referencias", regla: "Referencias", requisito: `Al menos ${minr} referencias completas`, activa: minr > 0, cumple: n >= minr, detalle: minr > 0 ? `${n} referencia(s) completa(s)` : "Regla desactivada" });
+  const mina = Number(c.colocacion_antiguedad_min_meses); cumple = true; det = "Regla desactivada";
+  if (mina > 0) { if (f.antiguedad_meses == null) { cumple = false; det = "Falta la antigüedad laboral"; } else { cumple = Number(f.antiguedad_meses) >= mina; det = `${f.antiguedad_meses} mes(es) en el empleo actual`; } }
+  reglas.push({ clave: "antiguedad", regla: "Antigüedad laboral", requisito: `Al menos ${mina} meses`, activa: mina > 0, cumple, detalle: det });
+  return { reglas, cumple_todo: reglas.every((r) => r.cumple) };
+}
+
 const RPC = {
+  // ---------- Fase 5: colocación (copias simuladas de la migración 17; la fuente de verdad es el SQL) ----------
+  set_unit_placement(q, a) {
+    const u = db.unidades.find((x) => x.id === q.p_unidad); if (!u) return { error: P0("La unidad no existe") };
+    if (q.p_activa) {
+      if (u.estado === "en_colocacion") return { data: null };
+      if (u.estado !== "vacia") return { error: P0("Solo una unidad vacía puede pasar a colocación") };
+      u.estado = "en_colocacion"; logAccion(a, "placement_started", u.id, null, {}, q);
+    } else {
+      if (u.estado !== "en_colocacion") return { data: null };
+      if (db.applicants.some((x) => x.unidad_id === u.id && x.etapa === "contrato")) return { error: P0("Hay un aplicante con contrato en curso; ciérralo antes de terminar la colocación") };
+      u.estado = "vacia"; logAccion(a, "placement_stopped", u.id, null, {}, q);
+    }
+    return { data: null };
+  },
+  create_applicant(q, a) {
+    const u = db.unidades.find((x) => x.id === q.p_unidad); if (!u) return { error: P0("La unidad no existe") };
+    if (!["vacia", "en_colocacion"].includes(u.estado)) return { error: P0("Solo se registran aplicantes en unidades vacías o en colocación") };
+    if (!String(q.p_nombre ?? "").trim()) return { error: P0("Falta el nombre del aplicante") };
+    if (u.estado === "vacia") { u.estado = "en_colocacion"; logAccion(a, "placement_started", u.id, null, {}, q); }
+    const f = { id: randomUUID(), unidad_id: u.id, etapa: "prospecto", nombre: q.p_nombre.trim(), telefono: q.p_telefono ?? null, email: q.p_email ? String(q.p_email).toLowerCase() : null,
+      renta_propuesta: q.p_renta_propuesta ?? null, ingreso_mensual_declarado: null, ingreso_verificado: false, empleador: null, antiguedad_meses: null, buro_resultado: null,
+      referencias: [], documentos: [], notas: null, decidido_por: null, decidido_at: null, decision_motivo: null, evaluacion_al_decidir: null, inquilino_id: null, contrato_id: null, created_at: new Date().toISOString() };
+    db.applicants.push(f); logAccion(a, "applicant_created", u.id, null, { applicant_id: f.id }, q); return { data: f.id };
+  },
+  update_applicant(q, a) {
+    const f = db.applicants.find((x) => x.id === q.p_id); if (!f) return { error: P0("El aplicante no existe") };
+    const PERM = ["nombre", "telefono", "email", "renta_propuesta", "ingreso_mensual_declarado", "ingreso_verificado", "empleador", "antiguedad_meses", "buro_resultado", "referencias", "notas"];
+    for (const k of Object.keys(q.p_datos ?? {})) if (!PERM.includes(k)) return { error: P0(`El campo ${k} no se puede capturar`) };
+    if (!["prospecto", "documentos", "evaluacion"].includes(f.etapa)) return { error: P0("El aplicante ya tiene una decisión; sus datos no se pueden cambiar") };
+    Object.assign(f, q.p_datos); logAccion(a, "applicant_updated", f.unidad_id, null, { applicant_id: f.id }, q); return { data: null };
+  },
+  set_applicant_stage(q, a) {
+    const f = db.applicants.find((x) => x.id === q.p_id); if (!f) return { error: P0("El aplicante no existe") };
+    if (!["prospecto", "documentos", "evaluacion"].includes(q.p_etapa)) return { error: P0("La etapa solo puede ser prospecto, documentos o evaluación; aprobar o rechazar es una decisión") };
+    if (!["prospecto", "documentos", "evaluacion"].includes(f.etapa)) return { error: P0("El aplicante ya tiene una decisión") };
+    const de = f.etapa; f.etapa = q.p_etapa; logAccion(a, "applicant_stage_changed", f.unidad_id, null, { applicant_id: f.id, de, a: q.p_etapa }, q); return { data: null };
+  },
+  add_applicant_document(q, a) {
+    const f = db.applicants.find((x) => x.id === q.p_id); if (!f) return { error: P0("El aplicante no existe") };
+    if (!String(q.p_path ?? "").startsWith(`aplicantes/${f.id}/`)) return { error: P0("La ruta del archivo no corresponde a este aplicante") };
+    f.documentos.push({ tipo: q.p_tipo, path: q.p_path, nombre: q.p_nombre ?? "archivo", subido_at: new Date().toISOString() });
+    logAccion(a, "applicant_document_added", f.unidad_id, null, { applicant_id: f.id, tipo: q.p_tipo }, q); return { data: null };
+  },
+  remove_applicant_document(q, a) {
+    const f = db.applicants.find((x) => x.id === q.p_id); if (!f) return { error: P0("El aplicante no existe" ) };
+    const d = f.documentos.find((x) => x.path === q.p_path); if (!d) return { data: null };
+    f.documentos = f.documentos.filter((x) => x.path !== q.p_path); logAccion(a, "applicant_document_removed", f.unidad_id, null, { applicant_id: f.id }, q); return { data: q.p_path };
+  },
+  evaluate_applicant(q) {
+    const f = db.applicants.find((x) => x.id === q.p_id); if (!f) return { error: P0("El aplicante no existe") };
+    return { data: evaluar(f) };
+  },
+  decide_applicant(q, a) {
+    const f = db.applicants.find((x) => x.id === q.p_id); if (!f) return { error: P0("El aplicante no existe") };
+    if (!["aprobado", "rechazado"].includes(q.p_decision)) return { error: P0("La decisión debe ser aprobado o rechazado") };
+    if (f.etapa !== "evaluacion") return { error: P0("El aplicante debe estar en la etapa de evaluación para decidir") };
+    const ev = evaluar(f); const motivo = String(q.p_motivo ?? "").trim().slice(0, 500) || null;
+    if (q.p_decision === "rechazado" && !motivo) return { error: P0("Indica el motivo del rechazo") };
+    if (q.p_decision === "aprobado" && !ev.cumple_todo && !motivo) return { error: P0("El aplicante no cumple todas las reglas; escribe por qué se aprueba de todos modos") };
+    Object.assign(f, { etapa: q.p_decision, decidido_por: a.id, decidido_at: new Date().toISOString(), decision_motivo: motivo, evaluacion_al_decidir: ev });
+    logAccion(a, q.p_decision === "aprobado" ? "applicant_approved" : "applicant_rejected", f.unidad_id, null, { applicant_id: f.id, motivo, cumple_todo: ev.cumple_todo, reglas: ev.reglas }, q);
+    db.action_log.at(-1).approved_by = a.id; return { data: null };
+  },
+  convert_applicant_to_contract(q, a) {
+    const f = db.applicants.find((x) => x.id === q.p_id); if (!f) return { error: P0("El aplicante no existe") };
+    if (f.etapa !== "aprobado") return { error: P0("Solo un aplicante aprobado puede pasar a contrato") };
+    if (!(q.p_renta > 0)) return { error: P0("La renta debe ser mayor a cero") };
+    if (!(q.p_dia_pago >= 1 && q.p_dia_pago <= 28)) return { error: P0("El día de pago debe estar entre 1 y 28") };
+    if (!q.p_fecha_inicio || !q.p_fecha_fin || q.p_fecha_fin <= q.p_fecha_inicio) return { error: P0("La fecha de fin debe ser posterior a la de inicio") };
+    const inq = { id: randomUUID(), nombre: f.nombre, telefono: f.telefono, email: f.email, aval_texto: null, aval_archivo: null, ingreso_mensual_declarado: f.ingreso_mensual_declarado,
+      ingreso_verificado: f.ingreso_verificado, empleador: f.empleador, antiguedad_meses: f.antiguedad_meses, buro_resultado: f.buro_resultado, referencias: f.referencias, created_at: new Date().toISOString() };
+    db.inquilinos.push(inq);
+    const con = { id: randomUUID(), unidad_id: f.unidad_id, inquilino_id: inq.id, renta_mensual: q.p_renta, deposito: q.p_deposito, dia_pago: q.p_dia_pago, fecha_inicio: q.p_fecha_inicio,
+      fecha_fin: q.p_fecha_fin, estado: "borrador", archivo_pdf: null, garantia_pago: false, garantia_pct: null, garantia_tope_meses: null, clabe_referencia: null, created_at: new Date().toISOString() };
+    db.contratos.push(con);
+    Object.assign(f, { etapa: "contrato", inquilino_id: inq.id, contrato_id: con.id });
+    logAccion(a, "applicant_converted", f.unidad_id, con.id, { applicant_id: f.id, inquilino_id: inq.id, contrato_id: con.id }, q);
+    return { data: { inquilino_id: inq.id, contrato_id: con.id } };
+  },
+  mark_applicant_delivered(q, a) {
+    const f = db.applicants.find((x) => x.id === q.p_id); if (!f) return { error: P0("El aplicante no existe") };
+    if (f.etapa !== "contrato") return { error: P0("Solo se entrega la unidad a un aplicante con contrato") };
+    if (!db.contratos.some((c) => c.id === f.contrato_id && c.estado === "activo")) return { error: P0("Activa el contrato antes de registrar la entrega") };
+    f.etapa = "entregado"; logAccion(a, "applicant_delivered", f.unidad_id, f.contrato_id, { applicant_id: f.id }, q); return { data: null };
+  },
   generate_charges(q, a) {
     const p = q.p_periodo;
     if (!p || p.slice(8, 10) !== "01") return { error: P0("El periodo debe ser el primer día del mes") };

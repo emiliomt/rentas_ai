@@ -232,7 +232,7 @@ end $$;
 
 -- ============ El estado de la unidad sigue al contrato activo ============
 do $$
-declare u3 constant uuid := 'c1000000-0000-4000-8000-000000000008';  -- Casa B (Saltillo): vacía, sin contrato
+declare u3 constant uuid := 'c1000000-0000-4000-8000-000000000008';  -- Casa B (Saltillo): en colocación, sin contrato
         u8 constant uuid := 'c1000000-0000-4000-8000-000000000003';  -- Casa 3 (Colotlán): mantenimiento
         cid uuid;
 begin
@@ -240,7 +240,7 @@ begin
   insert into public.contratos (unidad_id, inquilino_id, renta_mensual, dia_pago, fecha_inicio, fecha_fin, estado)
   values (u3, 'd1000000-0000-4000-8000-000000000006', 5000, 1, current_date, current_date + 365, 'borrador')
   returning id into cid;
-  assert (select estado from public.unidades where id = u3) = 'vacia', 'borrador no renta la unidad';
+  assert (select estado from public.unidades where id = u3) = 'en_colocacion', 'borrador no renta la unidad (sigue en colocación)';
 
   update public.contratos set estado = 'activo' where id = cid;
   assert (select estado from public.unidades where id = u3) = 'rentada', 'activar contrato → rentada';
@@ -251,6 +251,8 @@ begin
   update public.contratos set estado = 'activo' where id = cid;
   delete from public.contratos where id = cid;
   assert (select estado from public.unidades where id = u3) = 'vacia', 'borrar contrato activo → vacía';
+  -- la semilla deja Casa B en colocación: se restaura para las pruebas siguientes
+  update public.unidades set estado = 'en_colocacion' where id = u3;
 
   -- mantenimiento sin contrato activo no se toca; con contrato activo pasa a rentada
   insert into public.contratos (unidad_id, inquilino_id, renta_mensual, dia_pago, fecha_inicio, fecha_fin, estado)

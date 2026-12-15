@@ -20,9 +20,18 @@ const CAMPOS: Campo[] = [
     ayuda: "Ese día el cron diario deja listos los borradores del mes anterior; tú los revisas y marcas el pago." },
   { nombre: "datos_pago", etiqueta: "Datos de pago para los recordatorios", tipo: "textarea",
     ayuda: "Solo de respaldo: si el contrato tiene su CLABE propia, el recordatorio usa esa. Máx. 500 caracteres." },
+  { nombre: "colocacion_ingreso_multiplo", etiqueta: "Colocación · ingreso mínimo (× renta)", tipo: "number", paso: "0.5", min: "0", max: "20", inputMode: "decimal", requerido: true, mitad: true,
+    ayuda: "El ingreso mensual del aplicante debe ser al menos N veces la renta. 0 = no se exige." },
+  { nombre: "colocacion_min_referencias", etiqueta: "Colocación · referencias mínimas", tipo: "number", paso: "1", min: "0", max: "10", inputMode: "numeric", requerido: true, mitad: true,
+    ayuda: "Referencias completas (nombre y teléfono). 0 = no se exige." },
+  { nombre: "colocacion_antiguedad_min_meses", etiqueta: "Colocación · antigüedad laboral mínima (meses)", tipo: "number", paso: "1", min: "0", max: "600", inputMode: "numeric", requerido: true, mitad: true,
+    ayuda: "0 = no se exige." },
+  { nombre: "colocacion_buro_sin_graves", etiqueta: "Colocación · exigir buró sin atrasos graves", tipo: "checkbox",
+    ayuda: "Las reglas son una guía: la decisión final siempre la toma una persona." },
 ];
 
-const CLAVES = ["dias_gracia", "dias_aviso_previo", "comision_default_pct", "umbral_aprobacion_gasto", "dia_liquidacion", "datos_pago"];
+const CLAVES = ["dias_gracia", "dias_aviso_previo", "comision_default_pct", "umbral_aprobacion_gasto", "dia_liquidacion", "datos_pago",
+  "colocacion_ingreso_multiplo", "colocacion_buro_sin_graves", "colocacion_min_referencias", "colocacion_antiguedad_min_meses"];
 
 export default async function ConfiguracionPage() {
   const supabase = await createClient();

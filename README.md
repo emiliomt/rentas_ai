@@ -92,6 +92,7 @@ Las llaves nuevas (`sb_…`) y las clásicas (JWT) funcionan por igual.
 20260101000014_rieles_de_cobro.sql      CLABE por contrato, webhook de pagos (conciliación en SQL), comprobantes por verificar, pagos pendientes
 20260101000015_liquidacion_y_aprobaciones.sql  generate_settlement() en SQL, pago con monto/referencia, aprobación de gastos por enlace de un solo uso
 20260101000016_cola_de_mensajes.sql     outbound_messages (borrador→aprobado→enviado), queue_message(), list_overdue_charges(), aprobación solo de personas
+20260101000017_colocacion_de_inquilinos.sql  unidad 'en_colocacion', applicants, checklist de evaluación con reglas configurables, decisión humana, conversión a inquilino + contrato
 ```
 
 **Regla de oro:** pagos, cargos, gastos, incidencias, liquidaciones y recordatorios **solo se modifican con funciones** (`register_payment`, `generate_charges`, `register_expense`, `create_incident`, …). Nadie (ni `authenticated` ni `service_role`) puede hacer `insert/update/delete` directo. La app y n8n las llaman igual (RPC), y cada llamada deja una fila en `action_log` (quién, qué, minutos, payload). Si necesitas corregir datos a mano en el SQL Editor, usa esas funciones.
@@ -218,6 +219,16 @@ Los textos son cordiales (sin amenazas ni recargos), usan el **saldo** (no el mo
 - **Para n8n** (rol `agent`, solo EXECUTE): `list_overdue_charges()` (cargos vencidos con saldo, teléfono normalizado, CLABE, atraso), `queue_message(destinatario, plantilla, cuerpo, variables, contract_id, cargo_id, dedupe_key, nombre, actor_id)` (crea el borrador; un `dedupe_key` repetido devuelve el existente, p. ej. `recordatorio:<cargo>:<tipo>:<fecha>`) y `create_incident(...)` (Fase 1).
 - Los mensajes de la Fase 3 (depósito de liquidación y aprobación de gasto) tienen **«Enviar a la bandeja»**: quedan como borrador para que los apruebes.
 
+## Colocación de inquilinos (Fase 5)
+- **Estado `en_colocacion`** de la unidad (se suma a rentada / vacía / mantenimiento). Una unidad en colocación no vuelve sola a «vacía»; al activarse un contrato pasa a «rentada», y al terminar el contrato vuelve a «vacía». «Iniciar colocación» (solo desde «vacía») y el alta del primer aplicante la ponen en colocación.
+- **`applicants`** (RLS: solo administradores; el propietario no ve nada): ligados a una unidad, con `etapa` `prospecto → documentos → evaluacion → aprobado | rechazado → contrato → entregado`, contacto, renta propuesta, datos de evaluación (ingreso, verificado, empleador, antigüedad, buró, referencias) y documentos. Solo se escribe con funciones (`create_applicant`, `update_applicant`, `set_applicant_stage`, `add/remove_applicant_document`, `decide_applicant`, `convert_applicant_to_contract`, `mark_applicant_delivered`, `set_unit_placement`); todas son de **personas administradoras**: `agent` y `service_role` reciben 42501.
+- **Checklist de evaluación** (`evaluate_applicant`, calculado en SQL): ingreso ≥ N× la renta propuesta, buró sin atrasos graves, mínimo de referencias completas (nombre + teléfono) y antigüedad laboral mínima. Muestra **cumple / no cumple** por regla (con el detalle y lo que falta capturar). Los umbrales viven en **Configuración** (`colocacion_*`; 0 = la regla no se exige).
+- **La decisión la toma una persona** (`decide_applicant`, solo desde «evaluación»): aprobar o rechazar queda en `action_log` con quién decidió y el checklist de ese momento (que además se guarda en el aplicante). Rechazar exige motivo; aprobar sin cumplir todas las reglas exige una justificación. Las reglas son una guía, nunca deciden solas.
+- **No se usan ni se guardan** edad, estado civil, hijos, nacionalidad ni ningún dato personal protegido: ni la tabla ni el formulario tienen esos campos, `update_applicant` rechaza cualquier campo fuera de su lista y la prueba `colocacion.sql` lo vigila.
+- **Al pasar a «contrato»** (`convert_applicant_to_contract`, solo un aplicante aprobado) se crean el **inquilino** (con los datos del aplicante) y el **contrato en borrador** con los términos que captures; el contrato se activa desde Contratos (entonces la unidad pasa a «rentada») y después se registra la **entrega** (`entregado`).
+- **Documentos**: bucket privado `inquilinos`, carpeta `aplicantes/{applicant_id}/…` (solo administradores), PDF o imagen de hasta 10 MB, enlaces firmados de 5 minutos.
+- **Pantalla «Colocación»**: unidades en colocación con sus aplicantes por etapa, alta rápida, detalle con datos, documentos, checklist, decisión, conversión y entrega.
+
 ## Qué hace cada pantalla
 **Admin**
 - **Resumen:** rentas del mes esperadas vs cobradas, morosos con días de atraso, contratos que vencen en 60 días (y los ya vencidos aún «activos»), unidades vacías e incidencias abiertas.
@@ -226,6 +237,7 @@ Los textos son cordiales (sin amenazas ni recargos), usan el **saldo** (no el mo
 - **Incidencias:** alta con hasta 5 fotos por envío (10 en total), prioridad y seguimiento de estado.
 - **Liquidaciones:** por mes y propietario; calcular, recalcular, marcar pagada, estado de cuenta en PDF.
 - **Recordatorios y Configuración:** ver [Automatizaciones](#automatizaciones-crons).
+- **Colocación:** ver [Colocación de inquilinos](#colocación-de-inquilinos-fase-5).
 - **Catálogos:** propietarios (con acceso al portal: crear/restablecer/revocar contraseña temporal), propiedades, unidades, inquilinos (aval en texto + archivo) y contratos (PDF y garantía de pago).
 
 **Portal del propietario** (solo lectura, `/portal`): sus unidades con estado, inquilino (solo nombre), renta, fin de contrato y cobro del mes; historial de pagos por mes; gastos con comprobante; incidencias con fotos; liquidaciones **pagadas** con PDF.
@@ -259,9 +271,9 @@ neto = rentas cobradas − comisión − gastos atribuibles + saldo anterior
 ```bash
 npm test               # unitarias (Vitest): cálculo de liquidaciones, generación de cargos, recordatorios, validaciones, acceso, PDF…
 npm run typecheck
-npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql), rieles de cobro (rieles.sql), cola de mensajes (mensajes.sql); liquidación y aprobaciones (en funciones.sql); aplica migraciones Y el paquete único
+npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql), rieles de cobro (rieles.sql), cola de mensajes (mensajes.sql), colocación (colocacion.sql); liquidación y aprobaciones (en funciones.sql); aplica migraciones Y el paquete único
 ```
-**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-bandeja.cjs`, `e2e-aprobaciones.cjs` (arráncala también con `LINK_SIGNING_SECRET`), `e2e-rieles.cjs` (arráncala con `PAYMENT_WEBHOOK_SECRET=secreto-webhook-0123456789abcdef`), `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
+**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-bandeja.cjs`, `e2e-colocacion.cjs`, `e2e-aprobaciones.cjs` (arráncala también con `LINK_SIGNING_SECRET`), `e2e-rieles.cjs` (arráncala con `PAYMENT_WEBHOOK_SECRET=secreto-webhook-0123456789abcdef`), `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
 Para correrlas: `npm run build`, levantar `node scripts/smoke/mock-supabase.mjs` (reiníciala entre suites) y `next start -p 3111` con `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY` de relleno y `CRON_SECRET=secreto-de-prueba-0123456789abcdef`; luego `node scripts/smoke/<suite>.cjs <carpeta-de-capturas>`.
 Son un simulador: **no** ejercen RLS ni Postgres reales (eso lo cubre `test:db`) ni sustituyen probar contra Supabase de verdad.
 

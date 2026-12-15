@@ -10,6 +10,7 @@ export const NAV_ADMIN: Seccion[] = [
   { href: "/admin/liquidaciones", etiqueta: "Liquidaciones" },
   { href: "/admin/propietarios", etiqueta: "Propietarios" },
   { href: "/admin/propiedades", etiqueta: "Propiedades" },
+  { href: "/admin/colocacion", etiqueta: "Colocación" },
   { href: "/admin/unidades", etiqueta: "Unidades" },
   { href: "/admin/inquilinos", etiqueta: "Inquilinos" },
   { href: "/admin/contratos", etiqueta: "Contratos" },

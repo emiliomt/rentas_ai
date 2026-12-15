@@ -9,7 +9,7 @@ begin
   assert (select count(*) from public.propietarios) = 3, 'semilla: 3 propietarios';
   assert (select count(*) from public.unidades) = 8, 'semilla: 8 unidades';
   assert (select count(*) from public.propiedades) = 4, 'semilla: 4 propiedades';
-  assert (select count(*) from public.unidades where estado = 'vacia') >= 1, 'semilla: hay una unidad libre (Casa B) para colocación';
+  assert (select count(*) from public.unidades where estado = 'en_colocacion') = 1, 'semilla: Casa B está en colocación';
   assert (select count(*) from public.action_log) >= 5, 'semilla: action_log trae filas de ejemplo';
   assert (select count(*) from public.inquilinos where ingreso_mensual_declarado is not null) >= 3, 'semilla: inquilinos con datos de evaluación';
 end $$;

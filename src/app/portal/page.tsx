@@ -101,7 +101,7 @@ export default async function PortalHome() {
                       </dd>
                     </dl>
                   ) : (
-                    <p className="mt-2 text-sm text-stone-500">{u.estado === "mantenimiento" ? "En mantenimiento: sin renta por ahora." : "Sin contrato activo."}</p>
+                    <p className="mt-2 text-sm text-stone-500">{u.estado === "mantenimiento" ? "En mantenimiento: sin renta por ahora." : u.estado === "en_colocacion" ? "En colocación: buscando inquilino." : "Sin contrato activo."}</p>
                   )}
                 </li>
               );

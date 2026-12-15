@@ -10,6 +10,7 @@ const CENTINELAS = [
   { migracion: "20260101000012_campos_inquilino_y_cargo", ruta: "cargos?select=recordatorios_enviados&limit=0" },
   { migracion: "20260101000014_rieles_de_cobro", ruta: "contratos?select=clabe_referencia&limit=0" },
   { migracion: "20260101000015_liquidacion_y_aprobaciones", ruta: "configuracion?select=umbral_aprobacion_gasto&limit=0" },
+  { migracion: "20260101000017_colocacion_de_inquilinos", ruta: "configuracion?select=colocacion_ingreso_multiplo&limit=0" },
 ];
 
 /**

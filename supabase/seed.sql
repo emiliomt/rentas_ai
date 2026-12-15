@@ -246,4 +246,15 @@ do $$ begin
   perform public.receive_payment_webhook('999001000000009991', 2500, 'MOCK-SEED-SINMATCH-001', 'spei', current_date, '{"ordenante":"[FICTICIO] Pago a una CLABE desconocida"}', 'seed');
 end $$;
 
+-- ---------- Colocación (Fase 5): Casa B Saltillo está en colocación con dos aplicantes ficticios ----------
+update public.unidades set estado = 'en_colocacion' where id = 'c1000000-0000-4000-8000-000000000008';
+insert into public.applicants (id, unidad_id, etapa, nombre, telefono, email, renta_propuesta, ingreso_mensual_declarado, ingreso_verificado,
+                               empleador, antiguedad_meses, buro_resultado, referencias) values
+  ('f1000000-0000-4000-8000-000000000001', 'c1000000-0000-4000-8000-000000000008', 'evaluacion', '[FICTICIO] Aplicante Uno', '8441110001', 'aplicante.uno@example.com',
+   9000, 32000, true, '[FICTICIO] Empresa Demo SA', 30, 'sin_atrasos',
+   '[{"nombre":"[FICTICIO] Ref Uno","telefono":"8441110011","relacion":"Laboral"},{"nombre":"[FICTICIO] Ref Dos","telefono":"8441110012","relacion":"Familiar"}]'),
+  ('f1000000-0000-4000-8000-000000000002', 'c1000000-0000-4000-8000-000000000008', 'documentos', '[FICTICIO] Aplicante Dos', '8441110002', 'aplicante.dos@example.com',
+   9000, 15000, false, null, 3, 'atrasos_graves',
+   '[{"nombre":"[FICTICIO] Ref Tres","telefono":"8441110013","relacion":"Amistad"}]');
+
 drop table _m;

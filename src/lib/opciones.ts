@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Opcion } from "@/components/crud/tipos";
 import { un } from "@/lib/consultas";
 
-const ETIQUETA_ESTADO: Record<string, string> = { rentada: "Rentada", vacia: "Vacía", mantenimiento: "Mantenimiento" };
+const ETIQUETA_ESTADO: Record<string, string> = { rentada: "Rentada", vacia: "Vacía", en_colocacion: "En colocación", mantenimiento: "Mantenimiento" };
 
 type U = { id: string; identificador: string; estado: string; propiedades: { nombre: string } | { nombre: string }[] | null };
 

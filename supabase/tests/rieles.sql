@@ -38,7 +38,7 @@ end $$;
 do $$
 declare v_u uuid := 'c1000000-0000-4000-8000-000000000008'; v_i uuid := 'd1000000-0000-4000-8000-000000000001'; v_k uuid;
 begin
-  select id into v_u from public.unidades where estado = 'vacia' limit 1;
+  select id into v_u from public.unidades where estado in ('vacia', 'en_colocacion') limit 1;
   insert into public.contratos (unidad_id, inquilino_id, renta_mensual, deposito, dia_pago, fecha_inicio, fecha_fin, estado)
   values (v_u, v_i, 5000, 5000, 1, current_date, current_date + 365, 'borrador') returning id into v_k;
   begin perform public.assign_clabe(v_k, '002010077777777772'); assert false, 'dígito inválido'; exception when others then assert sqlerrm like '%no es válida%', sqlerrm; end;
