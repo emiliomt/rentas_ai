@@ -63,3 +63,20 @@ Tras aprobar este documento, el piloto sería **solo lectura y reversible**:
 3. **Archivos**: ¿R2/S3 o conservar Supabase Storage?
 4. **n8n**: ¿endpoints HTTP con llave de la app (recomendado) o usuario Atlas restringido?
 5. Crear el clúster en Atlas y pasarme **solo la cadena de conexión como variable de entorno** (`MONGODB_URI`) en Railway, nunca en el chat ni en git.
+
+## 7. Estado del piloto (entregado)
+
+Decisiones aprobadas: **Auth.js** para login y **Cloudflare R2** para archivos; n8n y datos según §5. Nada del flujo actual cambió: sin `DB_PROVIDER` todo sigue en Supabase.
+
+| Pieza | Dónde | Notas |
+|---|---|---|
+| Contrato y repositorios (`propietarios`, `configuracion`) | `src/lib/db/` | `supabase.ts` (RLS) y `mongo.ts` (filtro de alcance en código, reemplaza a RLS). Fábrica por `DB_PROVIDER` |
+| Documentos Mongo | `src/lib/db/transformar.ts` | ids originales conservados; dinero en centavos enteros; modelo de comisión como subdocumento |
+| Exportación Postgres → Mongo | `scripts/migracion/exportar-a-mongo.mjs` | solo lectura en Supabase, upsert idempotente, `--dry-run`, verificación por conteo y huella |
+| Almacén de archivos | `src/lib/storage/` | interfaz + R2 (URLs firmadas ≤ 15 min, validación de claves) + memoria para pruebas |
+| Login | `src/lib/auth-pilot/` | verificación bcrypt (acepta hashes `$2a` de Supabase) y config Auth.js v5 con JWT; **no montado** |
+| Pruebas | `*.test.ts` en cada carpeta | mismo contrato corre contra ambas implementaciones; aislamiento por propietario; firma R2 sin red |
+
+Pendiente para activar Auth.js (no hecho a propósito): migrar los hashes de `auth.users.encrypted_password`. No se exponen por la API de Supabase; requieren una conexión SQL directa (cadena de conexión, solo en tu máquina) o que cada usuario restablezca su contraseña. Además montar `src/auth.ts`, la ruta `/api/auth/[...nextauth]` y adaptar el middleware, y la migración de los objetos de Storage a R2.
+
+Variables nuevas (todas opcionales mientras sigas en Supabase): `DB_PROVIDER`, `MONGODB_URI`, `MONGODB_DB`, `AUTH_SECRET`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`.
