@@ -86,7 +86,7 @@ update public.inquilinos set ingreso_mensual_declarado = 65000, ingreso_verifica
 
 -- ---------- Contratos activos (6). Inician hace 5 meses; el de Casa 2 vence en ~35 días. ----------
 insert into public.contratos (id, unidad_id, inquilino_id, renta_mensual, deposito, dia_pago,
-                              fecha_inicio, fecha_fin, estado, garantia_pago, garantia_pct, garantia_tope_meses)
+                              fecha_inicio, fecha_fin, estado, tiene_garantia, garantia_pct, garantia_tope_meses)
 select v.id, v.unidad_id, v.inquilino_id, v.renta, v.renta, v.dia,
        (date_trunc('month', current_date) - interval '5 months')::date,
        coalesce(v.fin, (date_trunc('month', current_date) - interval '5 months' + interval '1 year' - interval '1 day')::date),
@@ -256,5 +256,11 @@ insert into public.applicants (id, unidad_id, etapa, nombre, telefono, email, re
   ('f1000000-0000-4000-8000-000000000002', 'c1000000-0000-4000-8000-000000000008', 'documentos', '[FICTICIO] Aplicante Dos', '8441110002', 'aplicante.dos@example.com',
    9000, 15000, false, null, 3, 'atrasos_graves',
    '[{"nombre":"[FICTICIO] Ref Tres","telefono":"8441110013","relacion":"Amistad"}]');
+
+-- ---------- Fase 6: modelo comercial y garantía (ejemplos; no cambian los montos de las liquidaciones de la semilla) ----------
+update public.propietarios set tipo_comision = 'porcentaje_con_tope', comision_tope = 5000, comision_colocacion = 4500 where id = 'a1000000-0000-4000-8000-000000000003';
+update public.propietarios set comision_colocacion = 3000 where id = 'a1000000-0000-4000-8000-000000000001';
+update public.contratos set proveedor_garantia = '[FICTICIO] Garantía Demo SA', poliza_numero = 'POL-DEMO-0001',
+       poliza_vigencia = (current_date + 200) where id = 'e1000000-0000-4000-8000-000000000006';
 
 drop table _m;

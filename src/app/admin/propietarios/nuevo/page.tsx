@@ -12,7 +12,7 @@ export default async function NuevoPropietario() {
   return (
     <div className="max-w-2xl">
       <Encabezado titulo="Nuevo propietario" volverHref="/admin/propietarios" />
-      <FormularioCrud campos={camposPropietario} valores={{ comision_pct: String(cfg?.comision_default_pct ?? 5) }}
+      <FormularioCrud campos={camposPropietario} valores={{ tipo_comision: "porcentaje", comision_valor: String(cfg?.comision_default_pct ?? 5), comision_colocacion: "0" }}
         accion={crearPropietario} guardar="Crear propietario" cancelarHref="/admin/propietarios" />
     </div>
   );

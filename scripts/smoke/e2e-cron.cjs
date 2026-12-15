@@ -177,7 +177,7 @@ const sinNativa = (page) => page.evaluate(() => document.querySelectorAll("form"
   await page.goto(B + "/admin/recordatorios");
   ok("el aviso previo ahora es a 5 días (Ana, a 3 días, ya no toca)", !(await page.getByText("Ana Lucía Ramos").count()));
   await page.goto(B + "/admin/propietarios/nuevo");
-  ok("nuevo propietario propone la comisión por defecto configurada (6)", (await page.inputValue("#campo-comision_pct")) === "6");
+  ok("nuevo propietario propone la comisión por defecto configurada (6)", (await page.inputValue("#campo-comision_valor")) === "6");
 
   // ---------- Cobranza: botón de generar y ajuste/eliminación de cargos ----------
   await fetch(`${M}/rest/v1/cargos?periodo=eq.${m0}`, { method: "DELETE" });

@@ -1,3 +1,4 @@
+import { etiquetaComision } from "@/domain/comision";
 import { Encabezado, Insignia, SelectorMes } from "@/components/crud/ui";
 import { capitalizar, formatFecha, formatPeriodo, hoyMx, mesDeParametro, primerDiaMes, sumarMeses } from "@/lib/dates";
 import type { LiquidacionFila } from "@/lib/liquidaciones";
@@ -25,11 +26,11 @@ export default async function LiquidacionesPage({ searchParams }: { searchParams
 
   const supabase = await createClient();
   const [{ data: props, error }, { data: liqs }] = await Promise.all([
-    supabase.from("propietarios").select("id, nombre, comision_pct").order("nombre"),
+    supabase.from("propietarios").select("id, nombre, comision_pct, tipo_comision, comision_valor, comision_tope").order("nombre"),
     supabase.from("liquidaciones").select("*").eq("periodo", mes),
   ]);
   const porProp = new Map(((liqs ?? []) as unknown as LiquidacionFila[]).map((l) => [l.propietario_id, l]));
-  const filas = (props ?? []) as { id: string; nombre: string; comision_pct: number }[];
+  const filas = (props ?? []) as { id: string; nombre: string; comision_pct: number; tipo_comision?: string; comision_valor?: number; comision_tope?: number | null }[];
   const borradores = [...porProp.values()].filter((l) => l.estado === "borrador").length;
 
   return (
@@ -52,7 +53,7 @@ export default async function LiquidacionesPage({ searchParams }: { searchParams
             <li key={p.id} className="flex items-center justify-between gap-3 px-4 py-3">
               <div className="min-w-0">
                 <p className="truncate font-medium">{p.nombre}</p>
-                <p className="text-sm text-stone-500">Comisión {Number(p.comision_pct)} %</p>
+                <p className="text-sm text-stone-500">Comisión {etiquetaComision({ tipo: p.tipo_comision, valor: p.comision_valor ?? p.comision_pct, tope: p.comision_tope })}</p>
               </div>
               {l ? (
                 <Link href={`/admin/liquidaciones/${l.id}`} className="shrink-0 space-y-1 text-right text-sm">

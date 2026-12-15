@@ -1,5 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { type ModeloComision, modeloDeFila } from "@/domain/comision";
 import { calcularLiquidacion, codigoDeGenerar, liquidacionDesactualizada, saldoArrastrado, type GenerarResultado, type ResultadoLiquidacion } from "@/domain/liquidacion";
 
 export type { GenerarResultado };
@@ -7,13 +8,15 @@ import { hoyMx, mesDeParametro, primerDiaMes, sumarMeses } from "@/lib/dates";
 
 export type LiquidacionFila = {
   id: string; propietario_id: string; periodo: string; rentas_cobradas: number; comision_pct: number; comision: number;
+  /** Foto del modelo con el que se calculó (Fase 6; vacío en liquidaciones anteriores). */
+  comision_tipo?: string; comision_valor?: number | null; comision_tope?: number | null;
   gastos: number; saldo_anterior: number; neto: number; estado: "borrador" | "pagada"; fecha_pago: string | null;
   /** Datos del depósito (null en las liquidaciones pagadas antes de la Fase 3). */
   monto_transferido?: number | null; referencia_pago?: string | null;
 };
 export type PagoLinea = { pago_id: string; fecha: string; monto: number; metodo: string; propiedad: string; unidad: string; periodo_cargo: string };
 export type GastoLinea = { gasto_id: string; fecha: string; concepto: string; categoria: string; monto: number; proveedor: string | null; propiedad: string; unidad: string };
-export type PropietarioFila = { id: string; nombre: string; rfc: string | null; clabe: string | null; comision_pct: number };
+export type PropietarioFila = { id: string; nombre: string; rfc: string | null; clabe: string | null; comision_pct: number; tipo_comision?: string; comision_valor?: number | null; comision_tope?: number | null; comision_colocacion?: number | null };
 
 /** Fin (exclusivo) del periodo: primer día del mes siguiente. */
 export const finPeriodo = (periodo: string) => sumarMeses(periodo, 1);
@@ -56,12 +59,12 @@ export async function cargarSaldoAnterior(supabase: SupabaseClient, propietarioI
   return saldoArrastrado(data as { neto: number } | null);
 }
 
-export async function calcularActual(supabase: SupabaseClient, p: { propietarioId: string; periodo: string; comisionPct: number; liquidacion?: LiquidacionFila | null }) {
+export async function calcularActual(supabase: SupabaseClient, p: { propietarioId: string; periodo: string; comisionPct: number; modelo?: ModeloComision; liquidacion?: LiquidacionFila | null }) {
   const [mov, saldoAnterior] = await Promise.all([
     cargarMovimientos(supabase, { propietarioId: p.propietarioId, periodo: p.periodo, liquidacion: p.liquidacion }),
     cargarSaldoAnterior(supabase, p.propietarioId, p.periodo),
   ]);
-  const resultado = calcularLiquidacion({ pagos: mov.pagos, gastos: mov.gastos, comisionPct: p.comisionPct, saldoAnterior });
+  const resultado = calcularLiquidacion({ pagos: mov.pagos, gastos: mov.gastos, comisionPct: p.comisionPct, modelo: p.modelo, saldoAnterior });
   return { ...mov, resultado };
 }
 
@@ -94,13 +97,13 @@ export async function cargarEstadoCuenta(supabase: SupabaseClient, id: string): 
   const { data: liq } = await supabase.from("liquidaciones").select("*").eq("id", id).maybeSingle();
   if (!liq) return null;
   const liquidacion = liq as unknown as LiquidacionFila;
-  const { data: prop } = await supabase.from("propietarios").select("id, nombre, rfc, clabe, comision_pct").eq("id", liquidacion.propietario_id).maybeSingle();
+  const { data: prop } = await supabase.from("propietarios").select("id, nombre, rfc, clabe, comision_pct, tipo_comision, comision_valor, comision_tope, comision_colocacion").eq("id", liquidacion.propietario_id).maybeSingle();
   if (!prop) return null;
   const propietario = prop as unknown as PropietarioFila;
 
   const borrador = liquidacion.estado === "borrador";
   const calc = await calcularActual(supabase, {
-    propietarioId: propietario.id, periodo: liquidacion.periodo, comisionPct: Number(propietario.comision_pct), liquidacion,
+    propietarioId: propietario.id, periodo: liquidacion.periodo, comisionPct: Number(propietario.comision_pct), modelo: modeloDeFila(propietario), liquidacion,
   });
   return {
     liquidacion, propietario, pagos: calc.pagos, gastos: calc.gastos,

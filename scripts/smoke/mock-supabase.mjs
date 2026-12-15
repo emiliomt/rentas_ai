@@ -175,6 +175,13 @@ function recalcCargo(cargoId) {
   c.estado = calcEstado(Number(c.monto), pagadoDe(cargoId), c.vence, db.configuracion[0].dias_gracia, hoyMx());
 }
 function reglasEspeciales(tabla, fila, esNueva) { // triggers de las migraciones 5 y afines
+  if (tabla === "propietarios") { // imita trg_propietario_comision (migración 18)
+    fila.tipo_comision ??= "porcentaje";
+    if (fila.comision_valor == null) fila.comision_valor = fila.comision_pct;
+    if (fila.tipo_comision !== "porcentaje_con_tope") fila.comision_tope = null;
+    fila.comision_colocacion ??= 0;
+    fila.comision_pct = fila.tipo_comision === "fija" ? 0 : Math.min(Number(fila.comision_valor), 100);
+  }
   if (tabla === "pagos") {
     const c = db.cargos.find((x) => x.id === fila.cargo_id);
     if (c && pagadoDe(fila.cargo_id, fila.id) + Number(fila.monto) > Number(c.monto) + 1e-9)
@@ -323,7 +330,7 @@ const RPC = {
       ingreso_verificado: f.ingreso_verificado, empleador: f.empleador, antiguedad_meses: f.antiguedad_meses, buro_resultado: f.buro_resultado, referencias: f.referencias, created_at: new Date().toISOString() };
     db.inquilinos.push(inq);
     const con = { id: randomUUID(), unidad_id: f.unidad_id, inquilino_id: inq.id, renta_mensual: q.p_renta, deposito: q.p_deposito, dia_pago: q.p_dia_pago, fecha_inicio: q.p_fecha_inicio,
-      fecha_fin: q.p_fecha_fin, estado: "borrador", archivo_pdf: null, garantia_pago: false, garantia_pct: null, garantia_tope_meses: null, clabe_referencia: null, created_at: new Date().toISOString() };
+      fecha_fin: q.p_fecha_fin, estado: "borrador", archivo_pdf: null, tiene_garantia: false, garantia_pct: null, garantia_tope_meses: null, clabe_referencia: null, created_at: new Date().toISOString() };
     db.contratos.push(con);
     Object.assign(f, { etapa: "contrato", inquilino_id: inq.id, contrato_id: con.id });
     logAccion(a, "applicant_converted", f.unidad_id, con.id, { applicant_id: f.id, inquilino_id: inq.id, contrato_id: con.id }, q);
@@ -467,10 +474,12 @@ const RPC = {
     const pend = VISTAS.v_gastos_liquidables().filter((r) => r.propietario_id === o.id && r.fecha < fin && !r.liquidacion_id && r.cobrar_a_propietario && r.aprobacion === "pendiente_aprobacion_propietario");
     const prev = db.liquidaciones.filter((x) => x.propietario_id === o.id && x.periodo < q.p_periodo).sort((x, y) => y.periodo.localeCompare(x.periodo))[0];
     const saldo = Math.min(Number(prev?.neto ?? 0), 0);
-    const comision = Math.round(rentas * Number(o.comision_pct) ) / 100;
+    const tipo = o.tipo_comision ?? "porcentaje", valor = Number(o.comision_valor ?? o.comision_pct);
+    const pct = Math.round(rentas * valor) / 100;
+    const comision = tipo === "fija" ? (rentas > 0 ? valor : 0) : tipo === "porcentaje_con_tope" ? Math.min(pct, Number(o.comision_tope)) : pct;
     const neto = Math.round((rentas - comision - gastos + saldo) * 100) / 100;
     if (!l && rentas === 0 && gastos === 0 && saldo === 0) return { error: P0("No hay movimientos que liquidar en este periodo") };
-    const campos = { rentas_cobradas: rentas, comision_pct: Number(o.comision_pct), comision, gastos, saldo_anterior: saldo, neto };
+    const campos = { rentas_cobradas: rentas, comision_pct: Number(o.comision_pct), comision_tipo: tipo, comision_valor: valor, comision_tope: tipo === "porcentaje_con_tope" ? Number(o.comision_tope) : null, comision, gastos, saldo_anterior: saldo, neto };
     const nueva = !l;
     if (l) Object.assign(l, campos);
     else { l = { id: randomUUID(), created_at: new Date().toISOString(), propietario_id: o.id, periodo: q.p_periodo, ...campos, estado: "borrador", fecha_pago: null, monto_transferido: null, referencia_pago: null }; db.liquidaciones.push(l); }
@@ -813,7 +822,7 @@ function rest(req, res, url, raw) {
     for (const r of rows) {
       const nueva = { ...r, ...cambios };
       const e = validarInsert(tabla, nueva) ?? reglasEspeciales(tabla, nueva, false); if (e) return send(res, 409, e);
-      Object.assign(r, cambios, tabla === "incidencias" ? { resuelta_en: nueva.resuelta_en } : {});
+      Object.assign(r, cambios, tabla === "incidencias" ? { resuelta_en: nueva.resuelta_en } : tabla === "propietarios" ? { comision_pct: nueva.comision_pct, comision_tope: nueva.comision_tope } : {});
       if (tabla === "pagos") recalcCargo(r.cargo_id);
       if (tabla === "contratos") sincronizarUnidad(r.unidad_id);
     }

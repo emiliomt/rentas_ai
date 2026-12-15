@@ -8,7 +8,7 @@ import { ESTADOS_CONTRATO, TONO_CONTRATO } from "./campos";
 export const metadata = { title: "Contratos" };
 
 type Fila = {
-  id: string; estado: string; renta_mensual: number; fecha_inicio: string; fecha_fin: string;
+  id: string; estado: string; renta_mensual: number; fecha_inicio: string; fecha_fin: string; tiene_garantia?: boolean; poliza_vigencia?: string | null;
   unidades: { identificador: string; propiedades: { nombre: string } | { nombre: string }[] | null } | null;
   inquilinos: { nombre: string } | { nombre: string }[] | null;
 };
@@ -18,7 +18,7 @@ export default async function ContratosPage({ searchParams }: { searchParams: Pr
   const valido = ESTADOS_CONTRATO.some((e) => e.valor === estado) ? estado : undefined;
   const supabase = await createClient();
   let consulta = supabase.from("contratos")
-    .select("id, estado, renta_mensual, fecha_inicio, fecha_fin, unidades(identificador, propiedades(nombre)), inquilinos(nombre)")
+    .select("id, estado, renta_mensual, fecha_inicio, fecha_fin, tiene_garantia, poliza_vigencia, unidades(identificador, propiedades(nombre)), inquilinos(nombre)")
     .order("fecha_fin");
   if (valido) consulta = consulta.eq("estado", valido);
   const { data, error } = await consulta;
@@ -40,7 +40,7 @@ export default async function ContratosPage({ searchParams }: { searchParams: Pr
             return (
               <ItemLista key={c.id} href={`/admin/contratos/${c.id}`}
                 titulo={`${un(c.unidades?.propiedades)?.nombre ?? "—"} · ${c.unidades?.identificador ?? "—"}`}
-                subtitulo={`${un(c.inquilinos)?.nombre ?? "—"} · ${formatFecha(c.fecha_inicio)} – ${formatFecha(c.fecha_fin)}`}
+                subtitulo={`${un(c.inquilinos)?.nombre ?? "—"} · ${formatFecha(c.fecha_inicio)} – ${formatFecha(c.fecha_fin)}${c.tiene_garantia ? ` · Con garantía${c.poliza_vigencia ? ` (póliza hasta ${formatFecha(c.poliza_vigencia)})` : ""}` : ""}`}
                 derecha={
                   <div className="space-y-1">
                     <div className="font-medium">{formatMXN(c.renta_mensual)}</div>

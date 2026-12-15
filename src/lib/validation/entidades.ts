@@ -4,14 +4,32 @@ import {
   telefonoOpcional, texto, textoOpcional, vacioAUndefined,
 } from "./comunes";
 
-export const propietarioSchema = z.object({
-  nombre: texto(200, "Ingresa el nombre"),
-  email: z.string({ error: "Ingresa el correo" }).trim().min(1, "Ingresa el correo").toLowerCase().pipe(z.email("Correo inválido")),
-  telefono: telefonoOpcional,
-  rfc: rfcOpcional,
-  clabe: clabeOpcional,
-  comision_pct: porcentaje,
-});
+/** Modelo comercial (Fase 6): `comision_valor` es un % (0–100) salvo en «fija», donde es un monto en MXN. */
+export const propietarioSchema = z
+  .object({
+    nombre: texto(200, "Ingresa el nombre"),
+    email: z.string({ error: "Ingresa el correo" }).trim().min(1, "Ingresa el correo").toLowerCase().pipe(z.email("Correo inválido")),
+    telefono: telefonoOpcional,
+    rfc: rfcOpcional,
+    clabe: clabeOpcional,
+    tipo_comision: z.preprocess(vacioAUndefined, z.enum(["porcentaje", "porcentaje_con_tope", "fija"], { error: "Selecciona el tipo de comisión" }).default("porcentaje")),
+    comision_valor: dinero(0, "No puede ser negativo"),
+    comision_tope: dineroOpcional("El tope no puede ser negativo"),
+    comision_colocacion: dineroOpcional("La comisión de colocación no puede ser negativa"),
+  })
+  .superRefine((d, ctx) => {
+    if (d.tipo_comision !== "fija" && d.comision_valor > 100) {
+      ctx.addIssue({ code: "custom", path: ["comision_valor"], message: "Un porcentaje no puede pasar de 100" });
+    }
+    if (d.tipo_comision === "porcentaje_con_tope" && !(d.comision_tope != null && d.comision_tope > 0)) {
+      ctx.addIssue({ code: "custom", path: ["comision_tope"], message: "Indica el tope en MXN (mayor a 0)" });
+    }
+  })
+  .transform((d) => ({
+    ...d,
+    comision_tope: d.tipo_comision === "porcentaje_con_tope" ? d.comision_tope : null,
+    comision_colocacion: d.comision_colocacion ?? 0,
+  }));
 
 export const propiedadSchema = z.object({
   nombre: texto(200, "Ingresa el nombre"),
@@ -97,8 +115,11 @@ const contratoBase = z.object({
   fecha_inicio: fechaIso,
   fecha_fin: fechaIso,
   estado: z.enum(["borrador", "activo", "terminado", "cancelado"], { error: "Selecciona el estado" }),
-  // Garantía de pago: solo captura; sin lógica de negocio todavía.
-  garantia_pago: checkbox,
+  // Garantía de pago: solo captura y visualización; sin lógica de pago de garantía.
+  tiene_garantia: checkbox,
+  proveedor_garantia: textoOpcional(150),
+  poliza_numero: textoOpcional(80),
+  poliza_vigencia: z.preprocess(vacioAUndefined, fechaIso.optional()).transform((v) => v ?? null),
   garantia_pct: z.preprocess((v) => (v === "" ? undefined : v), porcentaje.optional()),
   garantia_tope_meses: z.preprocess((v) => (v === "" ? undefined : v), entero(1, 60, "Entre 1 y 60 meses").optional()),
 });
@@ -109,16 +130,19 @@ function validarContrato(d: Omit<DatosContrato, "unidad_id" | "inquilino_id"> & 
   if (d.fecha_fin <= d.fecha_inicio) {
     ctx.addIssue({ code: "custom", path: ["fecha_fin"], message: "La fecha de fin debe ser posterior al inicio" });
   }
-  if (d.garantia_pago) {
+  if (d.tiene_garantia) {
     if (d.garantia_pct == null) ctx.addIssue({ code: "custom", path: ["garantia_pct"], message: "Indica el % de garantía" });
     if (d.garantia_tope_meses == null) ctx.addIssue({ code: "custom", path: ["garantia_tope_meses"], message: "Indica el tope en meses" });
   }
 }
 
-const normalizarGarantia = <T extends { garantia_pago: boolean; garantia_pct?: number; garantia_tope_meses?: number }>(d: T) => ({
+const normalizarGarantia = <T extends { tiene_garantia: boolean; garantia_pct?: number; garantia_tope_meses?: number; proveedor_garantia: string | null; poliza_numero: string | null; poliza_vigencia: string | null }>(d: T) => ({
   ...d,
-  garantia_pct: d.garantia_pago ? (d.garantia_pct ?? null) : null,
-  garantia_tope_meses: d.garantia_pago ? (d.garantia_tope_meses ?? null) : null,
+  garantia_pct: d.tiene_garantia ? (d.garantia_pct ?? null) : null,
+  garantia_tope_meses: d.tiene_garantia ? (d.garantia_tope_meses ?? null) : null,
+  proveedor_garantia: d.tiene_garantia ? d.proveedor_garantia : null,
+  poliza_numero: d.tiene_garantia ? d.poliza_numero : null,
+  poliza_vigencia: d.tiene_garantia ? d.poliza_vigencia : null,
 });
 
 export const contratoCrearSchema = contratoBase.superRefine(validarContrato).transform(normalizarGarantia);

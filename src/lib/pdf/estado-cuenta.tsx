@@ -1,3 +1,4 @@
+import { etiquetaDeLiquidacion } from "@/domain/comision";
 import { Document, Page, StyleSheet, Text, View } from "@react-pdf/renderer";
 import { capitalizar, formatFecha, formatPeriodo } from "@/lib/dates";
 import type { EstadoCuenta } from "@/lib/liquidaciones";
@@ -84,7 +85,7 @@ export function EstadoCuentaPdf({ ec, generado }: { ec: EstadoCuenta; generado: 
 
         <View style={s.resumen} wrap={false}>
           <View style={s.rRow}><Text>Rentas cobradas</Text><Text>{formatMXN(l.rentas_cobradas)}</Text></View>
-          <View style={s.rRow}><Text>Comisión de administración ({Number(l.comision_pct)} %)</Text><Text>- {formatMXN(l.comision)}</Text></View>
+          <View style={s.rRow}><Text>Comisión de administración ({etiquetaDeLiquidacion(l)})</Text><Text>- {formatMXN(l.comision)}</Text></View>
           <View style={s.rRow}><Text>Gastos atribuibles</Text><Text>- {formatMXN(l.gastos)}</Text></View>
           {Number(l.saldo_anterior) !== 0 ? <View style={s.rRow}><Text>Saldo anterior</Text><Text>{formatMXN(l.saldo_anterior)}</Text></View> : null}
           <View style={s.rNeto}><Text>{neto < 0 ? "Saldo a cargo del propietario" : "Neto a pagar"}</Text><Text>{formatMXN(neto)}</Text></View>

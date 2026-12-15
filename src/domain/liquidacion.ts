@@ -9,12 +9,15 @@
  * La base verifica la identidad del neto con un CHECK; las sumas las verifica marcar_liquidacion_pagada().
  */
 import { aCentavos } from "@/lib/money";
+import { comisionCentavos, type ModeloComision } from "./comision";
 
 export type EntradaLiquidacion = {
   pagos: { monto: number | string }[];
   gastos: { monto: number | string; cobrar_a_propietario?: boolean }[];
   /** Comisión del propietario, p. ej. 5 o 4.5 (se admiten 2 decimales). */
   comisionPct: number | string;
+  /** Modelo comercial del propietario (Fase 6). Si viene, manda sobre `comisionPct`. */
+  modelo?: ModeloComision;
   /** Saldo arrastrado de la liquidación previa (≤ 0). */
   saldoAnterior?: number;
 };
@@ -32,7 +35,7 @@ export function calcularLiquidacion(e: EntradaLiquidacion): ResultadoLiquidacion
   const cobrado = e.pagos.reduce((s, p) => s + aCentavos(p.monto), 0);
   const gastos = e.gastos.filter((g) => g.cobrar_a_propietario !== false).reduce((s, g) => s + aCentavos(g.monto), 0);
   const puntosBase = Math.round(Number(e.comisionPct) * 100); // 4.5 % → 450 (centésimas de punto)
-  const comision = Math.round((cobrado * puntosBase) / 10_000);
+  const comision = e.modelo ? comisionCentavos(e.modelo, cobrado) : Math.round((cobrado * puntosBase) / 10_000);
   const saldoAnterior = e.saldoAnterior ?? 0;
   const neto = cobrado - comision - gastos + aCentavos(saldoAnterior);
   return {
@@ -53,14 +56,15 @@ export const saldoArrastrado = (previa: { neto: number | string } | null | undef
 
 /** ¿La liquidación calculada ahora difiere de la guardada? (hay movimientos nuevos o cambiaron comisión/saldo) */
 export function liquidacionDesactualizada(
-  guardada: { rentas_cobradas: number | string; comision_pct: number | string; gastos: number | string; saldo_anterior: number | string },
+  guardada: { rentas_cobradas: number | string; comision_pct: number | string; comision?: number | string; gastos: number | string; saldo_anterior: number | string },
   actual: ResultadoLiquidacion,
 ): boolean {
   return (
     aCentavos(guardada.rentas_cobradas) !== aCentavos(actual.rentasCobradas) ||
     aCentavos(guardada.gastos) !== aCentavos(actual.gastos) ||
     aCentavos(guardada.saldo_anterior) !== aCentavos(actual.saldoAnterior) ||
-    Math.round(Number(guardada.comision_pct) * 100) !== Math.round(actual.comisionPct * 100)
+    Math.round(Number(guardada.comision_pct) * 100) !== Math.round(actual.comisionPct * 100) ||
+    (guardada.comision != null && aCentavos(guardada.comision) !== aCentavos(actual.comision))
   );
 }
 

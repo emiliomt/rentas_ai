@@ -1,3 +1,4 @@
+import { etiquetaDeLiquidacion } from "@/domain/comision";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { BotonEliminar } from "@/components/crud/eliminar";
@@ -62,7 +63,7 @@ export default async function LiquidacionPage({ params, searchParams }: { params
       <section className="rounded-xl border border-stone-200 bg-white p-4" aria-label="Resumen">
         <dl className="grid grid-cols-[1fr_auto] gap-y-2 text-sm">
           <dt>Rentas cobradas</dt><dd className="text-right">{formatMXN(l.rentas_cobradas)}</dd>
-          <dt>Comisión ({Number(l.comision_pct)} %)</dt><dd className="text-right">− {formatMXN(l.comision)}</dd>
+          <dt>Comisión ({etiquetaDeLiquidacion(l)})</dt><dd className="text-right">− {formatMXN(l.comision)}</dd>
           <dt>Gastos atribuibles</dt><dd className="text-right">− {formatMXN(l.gastos)}</dd>
           {Number(l.saldo_anterior) !== 0 ? <><dt>Saldo anterior</dt><dd className="text-right">{formatMXN(l.saldo_anterior)}</dd></> : null}
           <dt className="border-t border-stone-200 pt-2 text-base font-semibold">{neto < 0 ? "Saldo a cargo del propietario" : "Neto a pagar"}</dt>

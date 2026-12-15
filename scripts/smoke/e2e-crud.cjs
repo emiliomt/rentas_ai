@@ -34,18 +34,24 @@ const sinNativa = (page) => page.evaluate(() => document.querySelectorAll("form"
   await page.goto(B + "/admin/propietarios");
   ok("lista vacía con llamada a la acción", await vis(page.getByText("Aún no hay propietarios.")));
   await page.getByRole("link", { name: "Agregar propietario" }).click();
-  ok("comisión por defecto viene de configuración (5)", (await page.inputValue("#campo-comision_pct")) === "5");
-  await page.fill("#campo-comision_pct", ""); await sinNativa(page); await enviar(page, "Crear propietario");
+  ok("comisión por defecto viene de configuración (5)", (await page.inputValue("#campo-comision_valor")) === "5");
+  await page.fill("#campo-comision_valor", ""); await sinNativa(page); await enviar(page, "Crear propietario");
   ok("validación zod: errores por campo en español", (await vis(page.getByText("Ingresa el nombre"))) && (await vis(page.getByText("Ingresa el correo"))));
   await page.fill("#campo-nombre", "Elena Prueba"); await page.fill("#campo-email", "ELENA@Demo.Anzu.Test");
-  await page.fill("#campo-clabe", "032180000118359718"); await page.fill("#campo-comision_pct", "5");
+  await page.fill("#campo-clabe", "032180000118359718"); await page.fill("#campo-comision_valor", "5");
   await enviar(page, "Crear propietario");
   ok("CLABE con dígito verificador malo se rechaza", await vis(page.getByText("Dígito verificador de la CLABE inválido")));
   ok("al fallar, conserva lo capturado", (await page.inputValue("#campo-nombre")) === "Elena Prueba");
   await page.fill("#campo-clabe", "0321 8000 0118 3597 19");
+  await page.selectOption("#campo-tipo_comision", "porcentaje_con_tope"); await enviar(page, "Crear propietario");
+  ok("modelo «con tope» exige el tope", await vis(page.getByText("Indica el tope en MXN")));
+  await page.fill("#campo-comision_tope", "800"); await page.fill("#campo-comision_colocacion", "4500");
   await enviar(page, "Crear propietario");
   await page.waitForURL(/\/admin\/propietarios\/[0-9a-f-]{36}$/);
   ok("crea y redirige al detalle (correo normalizado)", (await page.inputValue("#campo-email")) === "elena@demo.anzu.test");
+  const eP = (await estado()).db.propietarios.find((x) => x.nombre === "Elena Prueba");
+  ok("modelo comercial guardado (con tope 800, colocación 4,500) y espejo comision_pct", eP.tipo_comision === "porcentaje_con_tope" && eP.comision_valor === 5 && eP.comision_tope === 800 && eP.comision_colocacion === 4500 && eP.comision_pct === 5, JSON.stringify(eP));
+  ok("el detalle muestra el modelo guardado", (await page.inputValue("#campo-tipo_comision")) === "porcentaje_con_tope" && (await page.inputValue("#campo-comision_tope")) === "800");
   const propId = page.url().split("/").pop();
   await page.screenshot({ path: path.join(OUT, "crud-propietario-movil.png"), fullPage: true });
 
@@ -97,7 +103,7 @@ const sinNativa = (page) => page.evaluate(() => document.querySelectorAll("form"
   await page.goto(B + "/admin/contratos/nuevo");
   await page.selectOption("#campo-unidad_id", { index: 1 }); await page.selectOption("#campo-inquilino_id", { index: 1 });
   await page.fill("#campo-renta_mensual", "0"); await page.selectOption("#campo-estado", "activo"); await page.fill("#campo-dia_pago", "31");
-  await page.check("#campo-garantia_pago"); await sinNativa(page);
+  await page.check("#campo-tiene_garantia"); await sinNativa(page);
   await enviar(page, "Crear contrato");
   ok("renta 0, día 31 y garantía incompleta se rechazan",
     (await vis(page.getByText("La renta debe ser mayor a 0"))) && (await vis(page.getByText("El día de pago debe estar entre 1 y 28"))) && (await vis(page.getByText("Indica el % de garantía"))));
@@ -105,6 +111,7 @@ const sinNativa = (page) => page.evaluate(() => document.querySelectorAll("form"
   await page.fill("#campo-renta_mensual", "12,500.50"); await page.fill("#campo-dia_pago", "5");
   await page.fill("#campo-fecha_inicio", "2026-01-01"); await page.fill("#campo-fecha_fin", "2026-01-01");
   await page.fill("#campo-garantia_pct", "100"); await page.fill("#campo-garantia_tope_meses", "3");
+  await page.fill("#campo-proveedor_garantia", "Garantía Demo SA"); await page.fill("#campo-poliza_numero", "POL-77"); await page.fill("#campo-poliza_vigencia", "2027-06-30");
   await enviar(page, "Crear contrato");
   ok("fin debe ser posterior al inicio", await vis(page.getByText("La fecha de fin debe ser posterior al inicio")));
   await page.fill("#campo-fecha_fin", fin);
@@ -115,7 +122,8 @@ const sinNativa = (page) => page.evaluate(() => document.querySelectorAll("form"
   const st = await estado();
   ok("contrato creado con montos normalizados", st.db.contratos[0]?.renta_mensual === 12500.5 && st.db.contratos[0]?.dia_pago === 5);
   ok("PDF en carpeta de la unidad", st.storage.some((p) => p.startsWith(`contratos/${st.db.unidades[0].id}/`)));
-  ok("garantía guardada", st.db.contratos[0]?.garantia_pago === true && st.db.contratos[0]?.garantia_pct === 100 && st.db.contratos[0]?.garantia_tope_meses === 3);
+  ok("garantía guardada", st.db.contratos[0]?.tiene_garantia === true && st.db.contratos[0]?.garantia_pct === 100 && st.db.contratos[0]?.garantia_tope_meses === 3);
+  ok("datos de la póliza guardados y visibles en la lista", st.db.contratos[0]?.proveedor_garantia === "Garantía Demo SA" && st.db.contratos[0]?.poliza_numero === "POL-77" && st.db.contratos[0]?.poliza_vigencia === "2027-06-30" && (await vis(page.getByText(/Con garantía \(póliza hasta/))));
   ok("activar el contrato dejó la unidad Rentada", st.db.unidades[0]?.estado === "rentada");
   ok("lista marca 'Vence en N d' (≤ 60 días)", await vis(page.getByText(/Vence en \d+ d/)));
   await page.screenshot({ path: path.join(OUT, "crud-contratos-movil.png") });

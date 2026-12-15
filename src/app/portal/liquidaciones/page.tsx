@@ -1,3 +1,4 @@
+import { etiquetaDeLiquidacion } from "@/domain/comision";
 import { Insignia } from "@/components/crud/ui";
 import { requirePropietario } from "@/lib/auth";
 import { capitalizar, formatFecha, formatPeriodo } from "@/lib/dates";
@@ -7,7 +8,7 @@ import { createClient } from "@/lib/supabase/server";
 export const metadata = { title: "Liquidaciones" };
 
 type Fila = {
-  id: string; periodo: string; rentas_cobradas: number; comision_pct: number; comision: number; gastos: number;
+  id: string; periodo: string; rentas_cobradas: number; comision_pct: number; comision_tipo?: string; comision_valor?: number | null; comision_tope?: number | null; comision: number; gastos: number;
   saldo_anterior: number; neto: number; fecha_pago: string;
 };
 
@@ -36,7 +37,7 @@ export default async function LiquidacionesPortalPage() {
                 </div>
                 <dl className="mt-3 grid grid-cols-[1fr_auto] gap-y-1 text-sm">
                   <dt className="text-stone-600">Rentas cobradas</dt><dd className="text-right">{formatMXN(l.rentas_cobradas)}</dd>
-                  <dt className="text-stone-600">Comisión ({Number(l.comision_pct)} %)</dt><dd className="text-right">− {formatMXN(l.comision)}</dd>
+                  <dt className="text-stone-600">Comisión ({etiquetaDeLiquidacion(l)})</dt><dd className="text-right">− {formatMXN(l.comision)}</dd>
                   <dt className="text-stone-600">Gastos a tu cargo</dt><dd className="text-right">− {formatMXN(l.gastos)}</dd>
                   {Number(l.saldo_anterior) !== 0 ? <><dt className="text-stone-600">Saldo anterior</dt><dd className="text-right">{formatMXN(l.saldo_anterior)}</dd></> : null}
                   <dt className="border-t border-stone-200 pt-1 font-semibold">{neto < 0 ? "Saldo a tu cargo" : "Neto pagado"}</dt>

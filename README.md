@@ -93,6 +93,7 @@ Las llaves nuevas (`sb_…`) y las clásicas (JWT) funcionan por igual.
 20260101000015_liquidacion_y_aprobaciones.sql  generate_settlement() en SQL, pago con monto/referencia, aprobación de gastos por enlace de un solo uso
 20260101000016_cola_de_mensajes.sql     outbound_messages (borrador→aprobado→enviado), queue_message(), list_overdue_charges(), aprobación solo de personas
 20260101000017_colocacion_de_inquilinos.sql  unidad 'en_colocacion', applicants, checklist de evaluación con reglas configurables, decisión humana, conversión a inquilino + contrato
+20260101000018_modelo_comercial_y_garantia.sql  modelo de comisión por propietario (porcentaje / con tope / fija) que usa generate_settlement; datos de garantía y póliza por contrato
 ```
 
 **Regla de oro:** pagos, cargos, gastos, incidencias, liquidaciones y recordatorios **solo se modifican con funciones** (`register_payment`, `generate_charges`, `register_expense`, `create_incident`, …). Nadie (ni `authenticated` ni `service_role`) puede hacer `insert/update/delete` directo. La app y n8n las llaman igual (RPC), y cada llamada deja una fila en `action_log` (quién, qué, minutos, payload). Si necesitas corregir datos a mano en el SQL Editor, usa esas funciones.
@@ -229,6 +230,12 @@ Los textos son cordiales (sin amenazas ni recargos), usan el **saldo** (no el mo
 - **Documentos**: bucket privado `inquilinos`, carpeta `aplicantes/{applicant_id}/…` (solo administradores), PDF o imagen de hasta 10 MB, enlaces firmados de 5 minutos.
 - **Pantalla «Colocación»**: unidades en colocación con sus aplicantes por etapa, alta rápida, detalle con datos, documentos, checklist, decisión, conversión y entrega.
 
+## Modelo comercial y garantía (Fase 6)
+- **Por propietario**: `tipo_comision` (`porcentaje` · `porcentaje_con_tope` · `fija`), `comision_valor` (un % en los dos primeros; MXN en `fija`), `comision_tope` (MXN por liquidación, obligatorio solo con tope) y `comision_colocacion` (MXN). Se capturan en Propietarios. `comision_pct` se conserva como espejo (el valor si es porcentaje; 0 si es fija) para lo que ya lo leía.
+- **Las liquidaciones usan el modelo del propietario** (`generate_settlement` → `calcular_comision`, en SQL): porcentaje = % × rentas cobradas; con tope = lo mismo sin pasar del tope; fija = la cuota por liquidación **solo si hubo rentas cobradas**. Cada liquidación guarda una **foto del modelo** (`comision_tipo/valor/tope`): cambiar el modelo después no reescribe liquidaciones ya calculadas (un borrador se recalcula con «Recalcular», y la pantalla avisa que cambió). Detalle, PDF, portal y listas muestran el modelo («5 % (tope $800.00)», «$450.00 fija»).
+- **`comision_colocacion` solo se guarda y se muestra**: todavía no se cobra en ninguna liquidación (falta definir cuándo y sobre qué).
+- **Por contrato** (solo campos y visualización; **ninguna lógica de pago de garantía**): `tiene_garantia` (antes `garantia_pago`), `proveedor_garantia`, `poliza_numero`, `poliza_vigencia`, junto con el % y el tope en meses que ya existían. Sin garantía, los datos de póliza se descartan. La lista de contratos muestra «Con garantía (póliza hasta …)».
+
 ## Qué hace cada pantalla
 **Admin**
 - **Resumen:** rentas del mes esperadas vs cobradas, morosos con días de atraso, contratos que vencen en 60 días (y los ya vencidos aún «activos»), unidades vacías e incidencias abiertas.
@@ -271,9 +278,9 @@ neto = rentas cobradas − comisión − gastos atribuibles + saldo anterior
 ```bash
 npm test               # unitarias (Vitest): cálculo de liquidaciones, generación de cargos, recordatorios, validaciones, acceso, PDF…
 npm run typecheck
-npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql), rieles de cobro (rieles.sql), cola de mensajes (mensajes.sql), colocación (colocacion.sql); liquidación y aprobaciones (en funciones.sql); aplica migraciones Y el paquete único
+npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql), rieles de cobro (rieles.sql), cola de mensajes (mensajes.sql), colocación (colocacion.sql), modelo comercial (modelo.sql); liquidación y aprobaciones (en funciones.sql); aplica migraciones Y el paquete único
 ```
-**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-bandeja.cjs`, `e2e-colocacion.cjs`, `e2e-aprobaciones.cjs` (arráncala también con `LINK_SIGNING_SECRET`), `e2e-rieles.cjs` (arráncala con `PAYMENT_WEBHOOK_SECRET=secreto-webhook-0123456789abcdef`), `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
+**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-bandeja.cjs`, `e2e-colocacion.cjs`, `e2e-comercial.cjs`, `e2e-aprobaciones.cjs` (arráncala también con `LINK_SIGNING_SECRET`), `e2e-rieles.cjs` (arráncala con `PAYMENT_WEBHOOK_SECRET=secreto-webhook-0123456789abcdef`), `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
 Para correrlas: `npm run build`, levantar `node scripts/smoke/mock-supabase.mjs` (reiníciala entre suites) y `next start -p 3111` con `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY` de relleno y `CRON_SECRET=secreto-de-prueba-0123456789abcdef`; luego `node scripts/smoke/<suite>.cjs <carpeta-de-capturas>`.
 Son un simulador: **no** ejercen RLS ni Postgres reales (eso lo cubre `test:db`) ni sustituyen probar contra Supabase de verdad.
 
