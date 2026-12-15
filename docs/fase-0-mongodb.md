@@ -1,0 +1,65 @@
+# Fase 0 — Diseño de la migración Supabase → MongoDB Atlas
+
+Estado: **propuesta para aprobar**. No se ha cambiado código. Supabase sigue siendo la fuente de verdad.
+
+## 1. Qué hace hoy Supabase en Anzu Rentas
+
+| Capacidad | Dónde vive hoy | Tamaño aprox. |
+|---|---|---|
+| Datos relacionales (propietarios, propiedades, unidades, contratos, inquilinos, cargos, pagos, gastos, liquidaciones, incidencias, applicants, mensajes) | Postgres, 18 migraciones | ~3,000 líneas SQL |
+| **Lógica de dinero y estados** (generar cargos, registrar pago, liquidaciones, aprobaciones, comisión, colocación) | ~35 funciones `SECURITY DEFINER`, llamadas por RPC desde la app y n8n | núcleo del riesgo |
+| Aislamiento por propietario | RLS en todas las tablas + vistas `portal_*` | |
+| Rol `agent` (n8n) | `EXECUTE` solo sobre funciones permitidas + lectura de vistas | |
+| Auth | Supabase Auth + `profiles` (admin / propietario) | |
+| Archivos | Storage privado, URLs firmadas cortas | |
+| Pruebas | ~1,800 líneas de SQL (`rls`, `funciones`, `rieles`, `mensajes`, `colocacion`, `modelo`) | |
+| Acoplamiento en la app | 73 archivos importan Supabase | |
+
+## 2. Qué se pierde o hay que reconstruir en Mongo
+
+1. **RLS no existe.** Cada consulta debe filtrar por propietario en código. Un olvido es una fuga de datos. Mitigación: una capa única de acceso (`repo.*`) que recibe el actor y aplica el filtro; ninguna consulta directa desde páginas.
+2. **Funciones SQL → servicio de dominio en TypeScript**, con transacciones multi-documento de Atlas (requiere replica set; Atlas lo trae). Cada función de dinero se reescribe y se vuelve a probar. Las restricciones (`check`, FK, únicos) pasan a validación Zod + índices únicos + validadores `$jsonSchema`.
+3. **Integridad referencial y triggers** (`sync_estado_unidad`, espejo de comisión, `action_log` append-only) pasan a código; el append-only se logra con un rol de BD que solo puede insertar en esa colección.
+4. **El rol `agent` de n8n** ya no puede ser "solo EXECUTE de funciones". Opciones: endpoints HTTP en la app con llave propia y lista blanca (recomendado, y n8n no toca la BD), o un usuario Atlas de solo lectura sobre vistas. Con la primera, n8n sigue sin necesitar credenciales de BD.
+5. **Auth**: reemplazar por Auth.js (credenciales + sesión) o conservar Supabase solo para Auth. Los hashes de contraseña de Supabase (bcrypt) son importables, así que los usuarios no tendrían que restablecer.
+6. **Storage**: bucket privado compatible S3 (Cloudflare R2 o S3) con URLs firmadas; migrar los objetos y mantener las rutas.
+7. **Reportes tipo vista** (`v_pagos_liquidables`, `portal_contratos`) pasan a pipelines de agregación o a consultas en el servicio.
+8. **Dinero**: en Mongo se guarda como `Decimal128` o centavos enteros (recomendado: centavos enteros, ya que `domain/` trabaja así).
+
+## 3. Modelo de documentos propuesto
+
+Regla: referenciar por `_id` lo que se consulta por separado; incrustar solo lo que nace y muere con el padre.
+
+- `propietarios` (con `modeloComision{tipo,valor,tope}`, `comisionColocacion`)
+- `propiedades` → `unidades` (referencia `propiedadId`, `propietarioId` desnormalizado para filtrar rápido)
+- `contratos` (con `garantia{tiene,proveedor,poliza,vigencia}` incrustada, `inquilinoId`, `unidadId`)
+- `inquilinos`, `applicants` (documentos adjuntos incrustados como lista de claves de archivo)
+- `cargos`, `pagos`, `pagosPendientes`, `gastos`, `incidencias` (colecciones propias, con `contratoId`/`unidadId`/`propietarioId`)
+- `liquidaciones` (renglones incrustados; foto del modelo de comisión incrustada)
+- `mensajesSalientes`, `accionesLog` (solo inserción), `configuracion`, `usuarios`
+- Índices únicos donde hoy hay restricciones únicas (p. ej. un cargo por contrato y periodo; CLABE por contrato).
+
+## 4. Opciones de estrategia
+
+| Opción | Riesgo | Costo | Comentario |
+|---|---|---|---|
+| A. Reescritura completa | Alto: dinero, RLS y Auth cambian a la vez | Muy alto | Se pierden las ~1,800 líneas de pruebas SQL |
+| **B. Diseño + piloto (elegida)** | Bajo | Medio | Demuestra el patrón con una entidad antes de decidir |
+| C. Mongo solo para algo puntual | Mínimo | Bajo | No migra, pero usa los créditos |
+
+## 5. Piloto propuesto (alcance de la siguiente entrega)
+
+Tras aprobar este documento, el piloto sería **solo lectura y reversible**:
+
+1. Capa `src/lib/db/` con interfaz `Repositorio` y dos implementaciones: `supabase` (actual) y `mongo`, elegida por `DB_PROVIDER`. Mock/dry-run sin credenciales reales, como en las otras integraciones.
+2. Entidad piloto: **`configuracion` + `propietarios`** (la más pequeña con modelo de comisión y filtro por actor), con script de exportación Postgres → Mongo idempotente y verificación por conteos/hashes.
+3. Pruebas: el mismo conjunto de casos (aislamiento por propietario, comisión de los tres modelos) corriendo contra ambas implementaciones.
+4. Informe con esfuerzo medido para decidir si se migra el resto (liquidaciones y pagos serían lo último).
+
+## 6. Lo que necesito que decidas / configures
+
+1. **Aprobar este diseño** y la opción B.
+2. **Auth**: ¿Auth.js propio, o conservar Supabase solo para Auth y Storage?
+3. **Archivos**: ¿R2/S3 o conservar Supabase Storage?
+4. **n8n**: ¿endpoints HTTP con llave de la app (recomendado) o usuario Atlas restringido?
+5. Crear el clúster en Atlas y pasarme **solo la cadena de conexión como variable de entorno** (`MONGODB_URI`) en Railway, nunca en el chat ni en git.
