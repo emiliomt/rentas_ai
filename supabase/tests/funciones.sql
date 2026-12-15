@@ -66,7 +66,7 @@ end $$;
 
 -- ============ Rol agent: sin tablas, sin secretos, solo funciones permitidas ============
 do $$
-declare r record; f record; permitidas text[] := array['create_incident','generate_settlement'];
+declare r record; f record; permitidas text[] := array['create_incident','generate_settlement','list_overdue_charges','queue_message','normalizar_telefono_wa'];
 begin
   select rolsuper, rolbypassrls, rolcanlogin, rolcreatedb, rolcreaterole, rolconnlimit, rolinherit into r from pg_roles where rolname = 'agent';
   assert found, 'existe el rol agent';
