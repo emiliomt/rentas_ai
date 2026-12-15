@@ -66,7 +66,7 @@ end $$;
 
 -- ============ Rol agent: sin tablas, sin secretos, solo funciones permitidas ============
 do $$
-declare r record; f record; permitidas text[] := array['create_incident'];
+declare r record; f record; permitidas text[] := array['create_incident','generate_settlement'];
 begin
   select rolsuper, rolbypassrls, rolcanlogin, rolcreatedb, rolcreaterole, rolconnlimit, rolinherit into r from pg_roles where rolname = 'agent';
   assert found, 'existe el rol agent';
@@ -390,26 +390,104 @@ end $$;
 
 -- ============ Liquidaciones: borrador, eliminación y cierre registrados ============
 do $$
-declare v_l uuid; v_l2 uuid; v_p3 constant uuid := 'a1000000-0000-4000-8000-000000000003';
+declare v_l uuid; v_p3 constant uuid := 'a1000000-0000-4000-8000-000000000003';
         m1 date := (date_trunc('month', current_date) - interval '1 month')::date;
+        v_u uuid; v_g1 uuid; v_g2 uuid; v_g3 uuid; r jsonb; v_gtos numeric; v_tok text; v_tok2 text;
 begin
   perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
   set local role authenticated;
-  v_l := public.save_settlement_draft(v_p3, m1, 1000, 5, 50, 100, 0, 850);
-  v_l2 := public.save_settlement_draft(v_p3, m1, 2000, 5, 100, 100, 0, 1800);           -- mismo periodo: actualiza, no duplica
-  assert v_l = v_l2, 'upsert del borrador';
-  begin perform public.save_settlement_draft(v_p3, m1, 1000, 5, 50, 100, 0, 999); assert false, 'neto que no cuadra';
-  exception when check_violation then null; end;
-  begin perform public.save_settlement_draft(v_p3, date '2026-01-15', 0, 5, 0, 0, 0, 0); assert false, 'periodo ≠ día 1';
+  -- el borrador de seed de hace 2 meses bloquearía el orden de cierre: se descarta para este escenario
+  perform public.delete_settlement_draft(id) from public.liquidaciones where propietario_id = v_p3 and estado = 'borrador';
+  v_u := (select u.id from public.unidades u join public.propiedades pr on pr.id = u.propiedad_id where pr.propietario_id = v_p3 limit 1);
+  v_g1 := public.register_expense(v_u, 'gasto base', 'otro', 100, m1 + 3, null, true);
+  r := public.generate_settlement(v_p3, m1);
+  v_l := (r->>'id')::uuid;
+  assert (r->>'creada')::boolean, 'primera generación crea';
+  assert (r->>'gastos')::numeric >= 100, 'incluye el gasto cobrable';
+  assert (r->>'neto')::numeric = (r->>'rentas_cobradas')::numeric - (r->>'comision')::numeric - (r->>'gastos')::numeric + (r->>'saldo_anterior')::numeric, 'identidad del neto';
+  assert (r->>'comision')::numeric = round((r->>'rentas_cobradas')::numeric * (r->>'comision_pct')::numeric / 100, 2), 'comisión = % de lo cobrado';
+  -- idempotente: mismo periodo → mismo borrador, recalculado
+  r := public.generate_settlement(v_p3, m1);
+  assert (r->>'id')::uuid = v_l and not (r->>'creada')::boolean, 'segunda generación actualiza, no duplica';
+  v_gtos := (r->>'gastos')::numeric;
+  -- gasto > umbral: queda pendiente y fuera de la liquidación
+  v_g2 := public.register_expense(v_u, 'gasto grande', 'mantenimiento', 5000, m1 + 4, null, true);
+  assert (select aprobacion from public.gastos where id = v_g2) = 'pendiente_aprobacion_propietario', 'gasto > 2,000 queda pendiente';
+  assert (select aprobacion from public.gastos where id = v_g1) = 'no_requerida', 'gasto chico no requiere aprobación';
+  r := public.generate_settlement(v_p3, m1);
+  assert (r->>'gastos')::numeric = v_gtos and (r->>'gastos_pendientes')::int = 1 and (r->>'gastos_pendientes_monto')::numeric = 5000, 'el pendiente no se cobra al propietario';
+  -- no se cobra gasto no aprobado: ni siquiera marcándolo no cobrable→cobrable sin pasar por la regla
+  -- enlace de un solo uso
+  v_tok := public.request_expense_approval(v_g2);
+  assert length(v_tok) = 64, 'token de 64 hex';
+  assert not exists (select 1 from public.aprobaciones_gasto where token_hash = v_tok), 'el token no se guarda en claro';
+  v_tok2 := public.request_expense_approval(v_g2);
+  assert (select count(*) from public.aprobaciones_gasto where gasto_id = v_g2 and decision = 'reemplazado') = 1, 'el enlace anterior queda reemplazado';
+  begin perform public.generate_settlement(v_p3, date '2026-01-15'); assert false, 'periodo ≠ día 1';
   exception when others then assert sqlerrm like '%primer día%', sqlerrm; end;
-  begin perform public.save_settlement_draft('a1000000-0000-4000-8000-000000000001', (date_trunc('month', current_date) - interval '2 months')::date, 0, 5, 0, 0, 0, 0);
+  begin perform public.generate_settlement(v_p3, (date_trunc('month', current_date) + interval '1 month')::date); assert false, 'futuro';
+  exception when others then assert sqlerrm like '%futuros%', sqlerrm; end;
+  begin perform public.generate_settlement(gen_random_uuid(), m1); assert false, 'propietario inexistente';
+  exception when others then assert sqlerrm like '%no existe%', sqlerrm; end;
+  begin perform public.generate_settlement('a1000000-0000-4000-8000-000000000001', (date_trunc('month', current_date) - interval '2 months')::date);
         assert false, 'sobre una liquidación pagada';
-  exception when check_violation then assert sqlerrm like '%ya está pagada%', sqlerrm; end;
+  exception when others then assert sqlerrm like '%ya está pagada%', sqlerrm; end;
   reset role;
-  assert (select count(*) from public.liquidaciones where propietario_id = v_p3 and periodo = m1) = 1 and
-         (select neto from public.liquidaciones where id = v_l) = 1800, 'un solo borrador, actualizado';
-  assert (select count(*) from public.action_log where action_type = 'settlement_generated' and (payload->>'liquidacion_id')::uuid = v_l) = 2, 'cada guardado se registra';
-
+  -- el enlace solo lo consume service_role
+  set local role authenticated;
+  begin perform public.decide_expense_approval(v_tok2, 'aprobar'); assert false, 'admin no usa el enlace'; exception when insufficient_privilege then null; end;
+  reset role;
+  set local role anon;
+  begin perform public.get_expense_approval(v_tok2); assert false, 'anon no consulta'; exception when insufficient_privilege then null; end;
+  reset role;
+  set local role service_role;
+  assert public.get_expense_approval(v_tok2)->>'estado' = 'valida', 'vigente';
+  assert public.get_expense_approval(v_tok)->>'estado' = 'usada', 'reemplazado = no sirve';
+  assert public.get_expense_approval('zzz')->>'estado' = 'invalida', 'basura = inválido';
+  begin perform public.decide_expense_approval(v_tok, 'aprobar'); assert false, 'reemplazado'; exception when others then assert sqlerrm like '%ya se usó%', sqlerrm; end;
+  begin perform public.decide_expense_approval(v_tok2, 'tal'); assert false, 'decisión inválida'; exception when others then assert sqlerrm like '%no válida%', sqlerrm; end;
+  assert public.decide_expense_approval(v_tok2, 'aprobar', 'ok') = 'aprobado', 'aprobado';
+  begin perform public.decide_expense_approval(v_tok2, 'rechazar'); assert false, 'un solo uso'; exception when others then assert sqlerrm like '%ya se usó%', sqlerrm; end;
+  reset role;
+  assert (select aprobacion from public.gastos where id = v_g2) = 'aprobado' and (select aprobacion_por from public.gastos where id = v_g2) like 'owner:%', 'aprobado por el propietario';
+  assert exists (select 1 from public.action_log where action_type = 'expense_approved' and actor_type = 'human' and actor_id like 'owner:%'
+                    and approved_by like 'owner:%' and (payload->>'gasto_id')::uuid = v_g2), 'decisión en action_log';
+  assert not exists (select 1 from public.action_log where payload::text like '%' || v_tok2 || '%'), 'el token nunca se escribe en la bitácora';
+  set local role authenticated;
+  perform set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
+  r := public.generate_settlement(v_p3, m1);
+  assert (r->>'gastos')::numeric = v_gtos + 5000 and (r->>'gastos_pendientes')::int = 0, 'aprobado entra a la liquidación';
+  -- cambiar el monto de un aprobado invalida la aprobación
+  perform public.update_expense(v_g2, 'gasto grande', 'mantenimiento', 6000, m1 + 4, null, true);
+  assert (select aprobacion from public.gastos where id = v_g2) = 'pendiente_aprobacion_propietario', 'monto distinto → vuelve a pendiente';
+  -- rechazado: no se cobra
+  v_tok := public.request_expense_approval(v_g2);
+  reset role;
+  set local role service_role;
+  assert public.decide_expense_approval(v_tok, 'rechazar', 'no lo autorizo') = 'rechazado', 'rechazado';
+  reset role;
+  assert (select not cobrar_a_propietario from public.gastos where id = v_g2), 'rechazado no se cobra';
+  assert exists (select 1 from public.action_log where action_type = 'expense_rejected' and (payload->>'gasto_id')::uuid = v_g2), 'rechazo en action_log';
+  -- enlace vencido
+  set local role authenticated;
+  v_g3 := public.register_expense(v_u, 'otro grande', 'otro', 3000, m1 + 5, null, true);
+  v_tok := public.request_expense_approval(v_g3, 1);
+  reset role;
+  update public.aprobaciones_gasto set expira_en = now() - interval '1 minute' where gasto_id = v_g3;
+  set local role service_role;
+  assert public.get_expense_approval(v_tok)->>'estado' = 'expirada', 'vencido';
+  begin perform public.decide_expense_approval(v_tok, 'aprobar'); assert false, 'vencido'; exception when others then assert sqlerrm like '%venció%', sqlerrm; end;
+  reset role;
+  -- agent (n8n) puede generar, no decidir
+  set local session authorization agent;
+  assert (public.generate_settlement(v_p3, m1, 'n8n-liquidacion', 3)->>'id')::uuid = v_l, 'agent genera liquidaciones';
+  begin perform public.decide_expense_approval(v_tok, 'aprobar'); assert false, 'agent no decide'; exception when insufficient_privilege then null; end;
+  begin perform public.request_expense_approval(v_g3); assert false, 'agent no pide enlaces'; exception when insufficient_privilege then null; end;
+  reset session authorization;
+  assert exists (select 1 from public.action_log where action_type = 'settlement_generated' and actor_type = 'agent' and actor_id = 'agent:n8n-liquidacion' and minutes = 3), 'agent registrado';
+  assert (select count(*) from public.liquidaciones where propietario_id = v_p3 and periodo = m1) = 1, 'un solo borrador';
+  delete from public.gastos where id in (v_g1, v_g2, v_g3);
+  update public.liquidaciones set neto = neto where id = v_l;
   set local role authenticated;
   perform public.delete_settlement_draft(v_l);
   begin perform public.delete_settlement_draft((select id from public.liquidaciones where estado = 'pagada' limit 1)); assert false, 'pagada';

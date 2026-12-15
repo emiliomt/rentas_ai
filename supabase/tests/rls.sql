@@ -319,7 +319,7 @@ begin
 
   -- un gasto nuevo en el periodo vuelve obsoleto el borrador
   gid := public.register_expense('c1000000-0000-4000-8000-000000000005', 'gasto tardío', 'otro', 100, m2 + 7, null, true);
-  begin perform public.marcar_liquidacion_pagada(lid, current_date);
+  begin perform public.marcar_liquidacion_pagada(lid, current_date, null, 'SPEI-RLS-1');
         assert false, 'borrador desactualizado no debe cerrarse';
   exception when check_violation then
     assert sqlerrm like '%desactualizada%', 'mensaje de desactualizada: ' || sqlerrm; end;
@@ -331,8 +331,16 @@ begin
   exception when check_violation then null; end;
 
   -- cierre correcto
-  perform public.marcar_liquidacion_pagada(lid, current_date);
+  begin perform public.marcar_liquidacion_pagada(lid, current_date);
+        assert false, 'sin referencia no se cierra un depósito';
+  exception when check_violation then assert sqlerrm like '%referencia%', sqlerrm; end;
+  begin perform public.marcar_liquidacion_pagada(lid, current_date, 1, 'X');
+        assert false, 'el monto debe coincidir con el neto';
+  exception when check_violation then assert sqlerrm like '%no coincide%', sqlerrm; end;
+  perform public.marcar_liquidacion_pagada(lid, current_date, null, 'SPEI-RLS-1');
   reset role;
+  assert (select referencia_pago from public.liquidaciones where id = lid) = 'SPEI-RLS-1', 'referencia guardada';
+  assert (select monto_transferido from public.liquidaciones where id = lid) = (select greatest(neto,0) from public.liquidaciones where id = lid), 'monto transferido = neto';
 
   select count(*) into n from public.pagos where liquidacion_id = lid;
   assert n = 2, format('2 pagos estampados (Torre MTY), hay %s', n);
