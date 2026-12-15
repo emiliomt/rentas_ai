@@ -10,6 +10,9 @@ import { createClient } from "@supabase/supabase-js";
 import {
   docDeConfiguracionFila, docDePropietarioFila, huella,
 } from "../../src/lib/db/transformar.ts";
+import {
+  docDeContratoFila, docDeInquilinoFila, docDePropiedadFila, docDeUnidadFila,
+} from "../../src/lib/db/cluster-transformar.ts";
 
 const dry = process.argv.includes("--dry-run");
 const fallar = (m) => { console.error(`✘ ${m}`); process.exit(1); };
@@ -23,15 +26,29 @@ if (!dry && !uri) fallar("Falta MONGODB_URI (o usa --dry-run).");
 const sb = createClient(url, service, { auth: { persistSession: false } });
 const COLS = "id, nombre, email, telefono, rfc, clabe, tipo_comision, comision_valor, comision_tope, comision_colocacion, created_at, updated_at";
 
-const [{ data: props, error: e1 }, { data: cfg, error: e2 }] = await Promise.all([
-  sb.from("propietarios").select(COLS),
-  sb.from("configuracion").select("comision_default_pct, dias_gracia, dias_aviso_previo").eq("id", 1).maybeSingle(),
-]);
-if (e1 || e2) fallar(`No se pudo leer Supabase: ${(e1 ?? e2).message}`);
+const CONTRATO = "id, unidad_id, inquilino_id, renta_mensual, deposito, dia_pago, fecha_inicio, fecha_fin, archivo_pdf, estado, tiene_garantia, garantia_pct, garantia_tope_meses, proveedor_garantia, poliza_numero, poliza_vigencia, clabe_referencia, clabe_proveedor";
+const leer = async (q) => { const { data, error } = await q; if (error) fallar(`No se pudo leer Supabase: ${error.message}`); return data ?? []; };
+const props = await leer(sb.from("propietarios").select(COLS));
+const cfg = (await leer(sb.from("configuracion").select("comision_default_pct, dias_gracia, dias_aviso_previo").eq("id", 1)))[0] ?? null;
+const propiedades = await leer(sb.from("propiedades").select("id, nombre, direccion, ciudad, propietario_id"));
+const unidades = await leer(sb.from("unidades").select("id, propiedad_id, identificador, estado"));
+const inquilinos = await leer(sb.from("inquilinos").select("id, nombre, telefono, email, aval_texto, aval_archivo"));
+const contratos = await leer(sb.from("contratos").select(CONTRATO));
 
 const docsProps = (props ?? []).map(docDePropietarioFila);
 const docCfg = cfg ? docDeConfiguracionFila(cfg) : null;
-console.log(`Origen: ${docsProps.length} propietarios, configuración ${docCfg ? "sí" : "NO"}.`);
+// propietarioId se desnormaliza (unidad → propiedad → propietario): reemplaza a las políticas RLS por tabla.
+const propDePropiedad = new Map(propiedades.map((p) => [p.id, p.propietario_id]));
+const propDeUnidad = new Map(unidades.map((u) => [u.id, propDePropiedad.get(u.propiedad_id)]));
+const huerfanos = unidades.filter((u) => !propDeUnidad.get(u.id)).length + contratos.filter((c) => !propDeUnidad.get(c.unidad_id)).length;
+if (huerfanos) fallar(`${huerfanos} unidades/contratos sin propietario resoluble: corrige los datos antes de migrar.`);
+const conjuntos = {
+  propiedades: propiedades.map(docDePropiedadFila),
+  unidades: unidades.map((u) => docDeUnidadFila(u, propDeUnidad.get(u.id))),
+  inquilinos: inquilinos.map(docDeInquilinoFila),
+  contratos: contratos.map((c) => docDeContratoFila(c, propDeUnidad.get(c.unidad_id))),
+};
+console.log(`Origen: ${docsProps.length} propietarios, configuración ${docCfg ? "sí" : "NO"}, ` + Object.entries(conjuntos).map(([k, v]) => `${v.length} ${k}`).join(", ") + ".");
 if (dry) { console.log("--dry-run: no se escribió nada."); process.exit(0); }
 
 const { MongoClient } = await import("mongodb");
@@ -45,6 +62,19 @@ try {
     await P.bulkWrite(docsProps.map((d) => ({ replaceOne: { filter: { _id: d._id }, replacement: d, upsert: true } })));
   }
   if (docCfg) await C.replaceOne({ _id: "global" }, docCfg, { upsert: true });
+
+  // Colecciones del clúster contratos. Índices únicos primero: son la defensa de fondo de las reglas de negocio.
+  await db.collection("contratos").createIndex({ unidadId: 1 }, { unique: true, partialFilterExpression: { estado: "activo" }, name: "contratos_unidad_activo_uniq" });
+  await db.collection("contratos").createIndex({ "clabe.referencia": 1 }, { unique: true, partialFilterExpression: { "clabe.referencia": { $type: "string" } }, name: "contratos_clabe_uniq" });
+  await db.collection("contratos").createIndex({ propietarioId: 1, estado: 1, fechaFin: 1 }, { name: "contratos_alcance_idx" });
+  await db.collection("unidades").createIndex({ propiedadId: 1, identificador: 1 }, { unique: true });
+  for (const [nombre, docs] of Object.entries(conjuntos)) {
+    if (docs.length) await db.collection(nombre).bulkWrite(docs.map((d) => ({ replaceOne: { filter: { _id: d._id }, replacement: d, upsert: true } })));
+    const destinoC = await db.collection(nombre).find({}).toArray();
+    const ord = (xs) => [...xs].sort((a, b) => a._id.localeCompare(b._id));
+    if (destinoC.length !== docs.length || huella(ord(destinoC)) !== huella(ord(docs))) fallar(`Verificación fallida en ${nombre}.`);
+    console.log(`✔ ${nombre}: ${destinoC.length} documentos idénticos (huella).`);
+  }
 
   const destino = await P.find({}).toArray();
   const ok = destino.length === docsProps.length

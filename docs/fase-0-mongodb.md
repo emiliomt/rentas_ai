@@ -80,3 +80,23 @@ Decisiones aprobadas: **Auth.js** para login y **Cloudflare R2** para archivos; 
 Pendiente para activar Auth.js (no hecho a propósito): migrar los hashes de `auth.users.encrypted_password`. No se exponen por la API de Supabase; requieren una conexión SQL directa (cadena de conexión, solo en tu máquina) o que cada usuario restablezca su contraseña. Además montar `src/auth.ts`, la ruta `/api/auth/[...nextauth]` y adaptar el middleware, y la migración de los objetos de Storage a R2.
 
 Variables nuevas (todas opcionales mientras sigas en Supabase): `DB_PROVIDER`, `MONGODB_URI`, `MONGODB_DB`, `AUTH_SECRET`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`.
+
+## 8. Clúster «contratos» (propiedades · unidades · inquilinos · contratos)
+
+Entregado la capa de datos completa del clúster, **sin cambiar ninguna pantalla**.
+
+- `src/lib/db/cluster-*.ts`: contrato común, versión Supabase (RLS + triggers) y versión Mongo, con ambas devolviendo los mismos códigos de error (`ErrorNegocio`).
+- Documentos con `propietarioId` desnormalizado (unidad → propiedad → propietario): ese campo reemplaza a las políticas RLS de cuatro tablas. Dinero en centavos; garantía y CLABE como subdocumentos.
+- Reglas que antes vivían en triggers/constraints, ahora en código **y** respaldadas por índices únicos parciales (`INDICES_CONTRATOS`): un solo contrato activo por unidad; la unidad pasa a `rentada`/`vacia` según el contrato activo (no toca `mantenimiento`); la CLABE solo cambia con `asignarClabe` (única, 18 dígitos); no se elimina un contrato con cargos/pagos; validaciones equivalentes a los `check`; solo admin escribe.
+- `scripts/migracion/exportar-a-mongo.mjs` ahora copia también las cuatro colecciones, crea los índices, aborta si hay unidades/contratos sin propietario y verifica por huella.
+
+### Por qué todavía no se cambió ninguna pantalla (decisión importante)
+Cargos, pagos, liquidaciones y las funciones SQL de dinero (`generate_charges`, `register_payment`, `generate_settlement`, rieles, aprobaciones) **leen contratos dentro de Postgres**, con llaves foráneas. Si `contratos` pasara a Mongo ahora, esas funciones y FKs se romperían. Por eso el clúster está listo y probado, pero el cambio de pantallas (contratos, unidades, inquilinos, propiedades) debe hacerse **junto con** cargos → pagos → liquidaciones, como un solo corte.
+
+### Limitaciones conocidas a resolver antes del corte
+1. Las escrituras de varios documentos (contrato + estado de unidad) no usan aún transacciones de Atlas; la sincronización es idempotente y reintentable. Con el driver real hay que pasarles `session`.
+2. `tieneDependientes` es un puerto: hoy debe consultar cargos/pagos en Postgres; cuando migren, pasa a Mongo.
+3. Probado con colecciones en memoria; falta correr la exportación contra un Atlas real.
+
+### Orden propuesto del resto
+cargos → pagos y `eventos_pago` → gastos → liquidaciones (comisión, aprobaciones) → incidencias, applicants, mensajes y `action_log` → corte único (pantallas, Auth.js, R2, n8n por HTTP).
