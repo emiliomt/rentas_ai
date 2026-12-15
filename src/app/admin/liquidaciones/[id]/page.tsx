@@ -13,13 +13,14 @@ import { formatMXN } from "@/lib/money";
 import { createClient } from "@/lib/supabase/server";
 import { CATEGORIAS } from "../../gastos/campos";
 import { ETIQUETA_METODO } from "../../cobranza/campos";
-import { eliminarBorrador, marcarPagada, recalcularLiquidacion } from "../actions";
+import { eliminarBorrador, encolarDeposito, marcarPagada, recalcularLiquidacion } from "../actions";
 
 export const metadata = { title: "Liquidación" };
 
 const ERRORES: Record<string, string> = {
   "sin-movimientos": "Ya no hay movimientos que liquidar.", pagada: "Esta liquidación ya está pagada.", db: "No se pudo recalcular. Intenta de nuevo.",
   orden: "Hay una liquidación anterior sin cerrar. Ciérrala primero.",
+  mensaje: "No se pudo crear el borrador del mensaje.", "sin-telefono": "El propietario no tiene un teléfono válido: agrégalo en su ficha.",
 };
 
 export default async function LiquidacionPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ ok?: string; err?: string }> }) {
@@ -87,8 +88,11 @@ export default async function LiquidacionPage({ params, searchParams }: { params
           {mensajeDep ? (
             <>
               <textarea readOnly value={mensajeDep} rows={3} data-testid="mensaje-deposito" className="mb-2 w-full rounded-lg border border-stone-300 bg-stone-50 px-3 py-2 text-sm" />
-              <BotonCopiar texto={mensajeDep} />
-              <p className="mt-2 text-xs text-stone-500">El enlace al PDF abre sin iniciar sesión y vence en 30 días. La app no lo envía: cópialo y mándalo tú (en la Fase 4 se encola para WhatsApp).</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <form action={encolarDeposito.bind(null, id)}><button className="rounded-lg bg-anzu-600 px-3.5 py-2 text-sm font-medium text-white">Enviar a la bandeja</button></form>
+                <BotonCopiar texto={mensajeDep} />
+              </div>
+              <p className="mt-2 text-xs text-stone-500">«Enviar a la bandeja» lo deja como borrador en Mensajes; tú lo apruebas. El enlace al PDF abre sin iniciar sesión y vence en 30 días.</p>
             </>
           ) : <Aviso>Para generar el enlace firmado al PDF define LINK_SIGNING_SECRET (mínimo 16 caracteres) en Railway.</Aviso>}
         </section>

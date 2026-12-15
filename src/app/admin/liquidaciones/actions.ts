@@ -3,7 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { mensajeDeposito } from "@/domain/mensajes";
 import { requireAdmin } from "@/lib/auth";
+import { crearEnlaceEstadoCuenta, secretoEnlaces } from "@/lib/enlaces";
+import { origenPublico } from "@/lib/url";
+import { telefonoWhatsApp } from "@/domain/recordatorios";
 import { estadoDb, estadoDesdeZod, planoDeForm, type EstadoForm } from "@/lib/crud";
 import { hoyMx } from "@/lib/dates";
 import { generarBorrador, periodoValido } from "@/lib/liquidaciones";
@@ -66,4 +70,25 @@ export async function eliminarBorrador(id: string, _previo: EstadoForm, fd: Form
   if (error) return estadoDb(error, fd, "eliminar");
   revalidatePath("/admin/liquidaciones");
   redirect("/admin/liquidaciones");
+}
+
+/** Deja el mensaje de depósito como BORRADOR en la bandeja (nada se envía hasta que una persona lo apruebe). */
+export async function encolarDeposito(id: string): Promise<void> {
+  await requireAdmin();
+  if (!idValido(id)) redirect("/admin/liquidaciones");
+  const supabase = await createClient();
+  const { data: l } = await supabase.from("liquidaciones").select("id, propietario_id, periodo, neto, estado, monto_transferido").eq("id", id).maybeSingle();
+  const secreto = secretoEnlaces();
+  if (!l || l.estado !== "pagada" || !secreto) redirect(`/admin/liquidaciones/${id}?err=mensaje`);
+  const { data: p } = await supabase.from("propietarios").select("nombre, telefono").eq("id", l.propietario_id).maybeSingle();
+  const tel = telefonoWhatsApp(p?.telefono);
+  if (!p || !tel) redirect(`/admin/liquidaciones/${id}?err=sin-telefono`);
+  const monto = Number(l.monto_transferido ?? l.neto);
+  const enlace = `${await origenPublico()}/api/estado-cuenta/${crearEnlaceEstadoCuenta(secreto, l.id)}`;
+  const { error } = await supabase.rpc("queue_message", {
+    p_destinatario: tel, p_plantilla: "deposito_liquidacion", p_cuerpo: mensajeDeposito({ monto, periodo: l.periodo, enlace }),
+    p_variables: { liquidacion_id: l.id, monto, periodo: l.periodo }, p_dedupe_key: `deposito:${l.id}`, p_destinatario_nombre: p.nombre,
+  });
+  if (error) console.error("[liquidaciones] queue_message falló", error.code, error.message);
+  redirect(error ? `/admin/liquidaciones/${id}?err=mensaje` : "/admin/recordatorios?ok=borradores&n=1");
 }

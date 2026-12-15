@@ -9,6 +9,7 @@ import { estadoDb, estadoDesdeZod, planoDeForm, type EstadoForm } from "@/lib/cr
 import { hoyMx } from "@/lib/dates";
 import type { EstadoEnlace } from "@/components/crud/enlace-aprobacion";
 import { mensajeAprobacion } from "@/domain/mensajes";
+import { telefonoWhatsApp } from "@/domain/recordatorios";
 import { createClient } from "@/lib/supabase/server";
 import { origenPublico } from "@/lib/url";
 import { gastoCrearSchema, gastoEditarSchema } from "@/lib/validation/operacion";
@@ -86,22 +87,30 @@ export async function eliminarGasto(id: string, _previo: EstadoForm, fd: FormDat
 }
 
 /** Genera el enlace de aprobación de un solo uso (7 días) y arma el mensaje para copiar. No envía nada. */
-export async function generarEnlaceAprobacion(id: string, _previo: EstadoEnlace): Promise<EstadoEnlace> {
+export async function generarEnlaceAprobacion(id: string, bandeja: boolean, _previo: EstadoEnlace): Promise<EstadoEnlace> {
   await requireAdmin();
   if (!idValido(id)) return { ok: false, mensaje: "Gasto no válido." };
   const supabase = await createClient();
   const { data: g } = await supabase.from("gastos")
-    .select("concepto, monto, unidades(identificador, propiedades(nombre, propietarios(nombre)))").eq("id", id).maybeSingle();
+    .select("concepto, monto, unidades(identificador, propiedades(nombre, propietarios(nombre, telefono)))").eq("id", id).maybeSingle();
   if (!g) return { ok: false, mensaje: "El gasto ya no existe." };
   const { data: token, error } = await supabase.rpc("request_expense_approval", { p_gasto_id: id, p_dias: 7 });
   if (error || !token) return { ok: false, mensaje: error?.code === "P0001" ? error.message : "No se pudo generar el enlace." };
-  const u = g.unidades as unknown as { identificador: string; propiedades: { nombre: string; propietarios: { nombre: string } | { nombre: string }[] } | { nombre: string; propietarios: { nombre: string } | { nombre: string }[] }[] };
+  const u = g.unidades as unknown as { identificador: string; propiedades: { nombre: string; propietarios: { nombre: string; telefono: string | null } | { nombre: string; telefono: string | null }[] } | { nombre: string; propietarios: { nombre: string; telefono: string | null } | { nombre: string; telefono: string | null }[] }[] };
   const prop = Array.isArray(u.propiedades) ? u.propiedades[0]! : u.propiedades;
   const dueno = Array.isArray(prop.propietarios) ? prop.propietarios[0]! : prop.propietarios;
   const enlace = `${await origenPublico()}/aprobar/${token as string}`;
   revalidatePath(`/admin/gastos/${id}`);
+  const texto = mensajeAprobacion({ propietario: dueno.nombre, concepto: g.concepto, monto: g.monto, propiedad: prop.nombre, unidad: u.identificador, enlace });
+  if (bandeja) {
+    const tel = telefonoWhatsApp(dueno.telefono);
+    if (!tel) return { ok: false, mensaje: "El propietario no tiene un teléfono válido para WhatsApp; copia el mensaje.", texto, enlace };
+    const { error: e } = await supabase.rpc("queue_message", { p_destinatario: tel, p_plantilla: "aprobacion_gasto", p_cuerpo: texto, p_variables: { gasto_id: id, monto: g.monto }, p_destinatario_nombre: dueno.nombre });
+    if (e) return { ok: false, mensaje: "No se pudo crear el borrador; copia el mensaje.", texto, enlace };
+    return { ok: true, mensaje: "Enlace generado y mensaje dejado como borrador en Mensajes (tú lo apruebas). Vale 7 días y se usa una sola vez." };
+  }
   return {
     ok: true, mensaje: "Enlace generado (vale 7 días y se usa una sola vez). Los enlaces anteriores de este gasto dejaron de servir.",
-    enlace, texto: mensajeAprobacion({ propietario: dueno.nombre, concepto: g.concepto, monto: g.monto, propiedad: prop.nombre, unidad: u.identificador, enlace }),
+    enlace, texto,
   };
 }

@@ -68,6 +68,7 @@ Sin Docker puedes probar la base con un Postgres desechable (simula roles/auth/s
 | `PAYMENT_PROVIDER` | `mock` (por defecto; es el único implementado) | opcional |
 | `PAYMENT_WEBHOOK_SECRET` | cadena aleatoria de ≥ 16 caracteres. **Secreta** | recibir depósitos en `/api/webhooks/pagos` (sin ella el webhook responde 503) |
 | `LINK_SIGNING_SECRET` | cadena aleatoria de ≥ 16 caracteres. **Secreta**, solo servidor | firmar el enlace al estado de cuenta (PDF) que va en el mensaje de depósito; sin ella no se genera el enlace |
+| `MESSAGING_PROVIDER` | `dry-run` (por defecto) o `whatsapp_cloud` (esqueleto sin implementar: deja los envíos en «fallido») | opcional; canal de envío de la bandeja de mensajes |
 | `APP_URL` | URL pública de la app | solo en el servicio de Railway Cron (`cron-llamar.mjs`) |
 
 Si falta o es inválida alguna obligatoria, **todas** las páginas muestran «Falta configurar la aplicación» (HTTP 503) con lo que falta, y el motivo queda en los logs.
@@ -90,6 +91,7 @@ Las llaves nuevas (`sb_…`) y las clásicas (JWT) funcionan por igual.
 20260101000013_operaciones_rpc.sql      funciones (RPC) que hacen TODA la escritura de dinero/estados; se revoca el DML directo
 20260101000014_rieles_de_cobro.sql      CLABE por contrato, webhook de pagos (conciliación en SQL), comprobantes por verificar, pagos pendientes
 20260101000015_liquidacion_y_aprobaciones.sql  generate_settlement() en SQL, pago con monto/referencia, aprobación de gastos por enlace de un solo uso
+20260101000016_cola_de_mensajes.sql     outbound_messages (borrador→aprobado→enviado), queue_message(), list_overdue_charges(), aprobación solo de personas
 ```
 
 **Regla de oro:** pagos, cargos, gastos, incidencias, liquidaciones y recordatorios **solo se modifican con funciones** (`register_payment`, `generate_charges`, `register_expense`, `create_incident`, …). Nadie (ni `authenticated` ni `service_role`) puede hacer `insert/update/delete` directo. La app y n8n las llaman igual (RPC), y cada llamada deja una fila en `action_log` (quién, qué, minutos, payload). Si necesitas corregir datos a mano en el SQL Editor, usa esas funciones.
@@ -208,6 +210,14 @@ Los textos son cordiales (sin amenazas ni recargos), usan el **saldo** (no el mo
 - **Aprobación de gastos** (`configuracion.umbral_aprobacion_gasto`, MXN 2,000 por defecto): un gasto que se cobra al propietario y **supera** el umbral queda en `pendiente_aprobacion_propietario` y **no entra a la liquidación** hasta que se apruebe (cambiar el monto de uno aprobado lo vuelve a pendiente). El administrador genera un enlace (`request_expense_approval`, vale 7 días; uno vigente por gasto) y copia el mensaje. El propietario abre `/aprobar/<token>` **sin iniciar sesión** y aprueba o rechaza (solo con un POST, un GET no decide). El token es aleatorio (244 bits), **se guarda solo su hash**, se usa **una vez**, vence y nunca aparece en `action_log`. Rechazar deja el gasto como no cobrable. La decisión (`expense_approved` / `expense_rejected`, actor `owner:<id>`) queda en `action_log`. Solo la app en el servidor (service role) consulta/decide enlaces: `agent` y las sesiones de usuario no.
 - *Incidencias* no tienen monto en el modelo actual, por eso la aprobación se aplica a **Gastos**.
 
+## Bandeja de mensajes (Fase 4)
+- **`outbound_messages`**: destinatario (formato wa.me), canal `whatsapp`, plantilla, variables, cuerpo, estado `borrador → aprobado → enviado | fallido` (más `descartado`), `creado_por` (agent/human), `aprobado_por`, `enviado_at`, `contract_id`/`cargo_id`. Solo se escribe con funciones; el propietario no ve nada (RLS) y `anon`/`agent` no leen la tabla.
+- **Los agentes crean borradores, las personas aprueban.** `approve_messages`, `discard_message`, `retry_message` y `mark_message_sent_manually` rechazan (42501) a `agent`, a `service_role` y a claims de JWT falsos: solo una sesión de administrador. La aprobación y el envío quedan en `action_log`.
+- **Pantalla «Mensajes»** (antes «Recordatorios»): borradores por aprobar (individual o en lote, con casillas), aprobados sin enviar y fallidos (reintentar), «Sugeridos de hoy» (los recordatorios de cobranza de siempre, con «Crear borrador») y enviados de hoy. Se conservan **Abrir en WhatsApp**, **Copiar** y **Ya lo envié / Marcar enviado** para mandar a mano.
+- **`MessagingProvider`** (`src/services/mensajeria/`): `DryRunMessagingProvider` (por defecto; solo deja una línea en el log, sin texto ni teléfono completo) y `WhatsAppCloudProvider` (esqueleto sin implementar). **En modo prueba aprobar marca «enviado (simulado)» pero NO sale ningún WhatsApp**, y la pantalla lo avisa; un envío simulado no cuenta como recordatorio enviado. El envío lo hace el servidor: `begin_message_send` reserva el mensaje (sin doble envío; una reserva caída se retoma a los 10 min), el proveedor manda y `mark_message_sent`/`mark_message_failed` cierran el intento (solo `service_role`).
+- **Para n8n** (rol `agent`, solo EXECUTE): `list_overdue_charges()` (cargos vencidos con saldo, teléfono normalizado, CLABE, atraso), `queue_message(destinatario, plantilla, cuerpo, variables, contract_id, cargo_id, dedupe_key, nombre, actor_id)` (crea el borrador; un `dedupe_key` repetido devuelve el existente, p. ej. `recordatorio:<cargo>:<tipo>:<fecha>`) y `create_incident(...)` (Fase 1).
+- Los mensajes de la Fase 3 (depósito de liquidación y aprobación de gasto) tienen **«Enviar a la bandeja»**: quedan como borrador para que los apruebes.
+
 ## Qué hace cada pantalla
 **Admin**
 - **Resumen:** rentas del mes esperadas vs cobradas, morosos con días de atraso, contratos que vencen en 60 días (y los ya vencidos aún «activos»), unidades vacías e incidencias abiertas.
@@ -249,9 +259,9 @@ neto = rentas cobradas − comisión − gastos atribuibles + saldo anterior
 ```bash
 npm test               # unitarias (Vitest): cálculo de liquidaciones, generación de cargos, recordatorios, validaciones, acceso, PDF…
 npm run typecheck
-npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql), rieles de cobro (rieles.sql); liquidación y aprobaciones (en funciones.sql); aplica migraciones Y el paquete único
+npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql), rieles de cobro (rieles.sql), cola de mensajes (mensajes.sql); liquidación y aprobaciones (en funciones.sql); aplica migraciones Y el paquete único
 ```
-**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-aprobaciones.cjs` (arráncala también con `LINK_SIGNING_SECRET`), `e2e-rieles.cjs` (arráncala con `PAYMENT_WEBHOOK_SECRET=secreto-webhook-0123456789abcdef`), `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
+**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-bandeja.cjs`, `e2e-aprobaciones.cjs` (arráncala también con `LINK_SIGNING_SECRET`), `e2e-rieles.cjs` (arráncala con `PAYMENT_WEBHOOK_SECRET=secreto-webhook-0123456789abcdef`), `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
 Para correrlas: `npm run build`, levantar `node scripts/smoke/mock-supabase.mjs` (reiníciala entre suites) y `next start -p 3111` con `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY` de relleno y `CRON_SECRET=secreto-de-prueba-0123456789abcdef`; luego `node scripts/smoke/<suite>.cjs <carpeta-de-capturas>`.
 Son un simulador: **no** ejercen RLS ni Postgres reales (eso lo cubre `test:db`) ni sustituyen probar contra Supabase de verdad.
 

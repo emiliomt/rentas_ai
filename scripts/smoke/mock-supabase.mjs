@@ -19,7 +19,7 @@ const db = {
     { id: "u-admin", rol: "admin", propietario_id: null, nombre: "Operador" },
     { id: "u-maria", rol: "propietario", propietario_id: MARIA, nombre: "María Garza" },
   ],
-  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [], recordatorios_log: [], pagos_pendientes: [], eventos_pago: [], aprobaciones_gasto: [],
+  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [], recordatorios_log: [], pagos_pendientes: [], eventos_pago: [], aprobaciones_gasto: [], outbound_messages: [],
   configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3, dias_aviso_previo: 3, datos_pago: null, umbral_aprobacion_gasto: 2000, dia_liquidacion: 20 }],
 };
 const storage = new Set();
@@ -204,13 +204,14 @@ function hayHijos(tabla, fila) {
 // ---------- Funciones de Postgres (Fase 1): equivalentes SIMULADOS de supabase/migrations/…013 ----------
 // La fuente de verdad es el SQL (probado en supabase/tests/funciones.sql). Estas copias solo permiten ejercitar la UI.
 db.action_log = [];
-const PROTEGIDAS = new Set(["pagos", "cargos", "gastos", "incidencias", "liquidaciones", "recordatorios_log", "action_log", "pagos_pendientes", "eventos_pago", "aprobaciones_gasto"]);
+const PROTEGIDAS = new Set(["pagos", "cargos", "gastos", "incidencias", "liquidaciones", "recordatorios_log", "action_log", "pagos_pendientes", "eventos_pago", "aprobaciones_gasto", "outbound_messages"]);
 const MINUTOS = { charges_generated: 5, charge_created: 0, charge_updated: 2, charge_deleted: 1, charge_states_updated: 0, payment_registered: 3, payment_deleted: 2,
   expense_registered: 4, expense_updated: 2, expense_deleted: 1, incident_created: 5, incident_updated: 2, incident_deleted: 1,
   clabe_assigned: 2, payment_unmatched: 0, payment_proof_submitted: 2, payment_proof_confirmed: 2, payment_proof_rejected: 1, pending_payment_assigned: 2, pending_payment_discarded: 1,
-  expense_approval_requested: 2, expense_approved: 1, expense_rejected: 1, settlement_generated: 10, settlement_draft_deleted: 1, settlement_paid: 6, reminder_marked_sent: 1, reminder_unmarked: 0 };
-const SOLO_SISTEMA_PUEDE = new Set(["generate_charges", "create_incident", "actualizar_estados_cargos", "assign_clabe", "mark_charge_paid", "receive_payment_webhook", "generate_settlement", "get_expense_approval", "decide_expense_approval"]);
-const SOLO_SERVICE = new Set(["get_expense_approval", "decide_expense_approval"]); // solo service_role (la app en el servidor)
+  message_queued: 1, message_approved: 0.5, message_discarded: 0.5, message_sent: 0, message_failed: 0, message_retry: 0.5, expense_approval_requested: 2, expense_approved: 1, expense_rejected: 1, settlement_generated: 10, settlement_draft_deleted: 1, settlement_paid: 6, reminder_marked_sent: 1, reminder_unmarked: 0 };
+const SOLO_SISTEMA_PUEDE = new Set(["generate_charges", "create_incident", "actualizar_estados_cargos", "assign_clabe", "mark_charge_paid", "receive_payment_webhook", "generate_settlement", "get_expense_approval", "decide_expense_approval", "queue_message", "list_overdue_charges", "begin_message_send", "mark_message_sent", "mark_message_failed"]);
+function normTel(t) { const d = String(t ?? "").replace(/\D/g, ""); if (d.length === 10) return "52" + d; if (d.length === 12 && d.startsWith("52")) return d; if (d.length === 13 && d.startsWith("521")) return "52" + d.slice(3); if (d.length >= 11 && d.length <= 15 && !d.startsWith("52")) return d; return null; }
+const SOLO_SERVICE = new Set(["get_expense_approval", "decide_expense_approval", "begin_message_send", "mark_message_sent", "mark_message_failed"]); // solo service_role (la app en el servidor)
 const P0 = (m) => err("P0001", m);
 const CV = (m) => err("23514", m);
 const sumarDiasIso = (iso, n) => new Date(Date.parse(iso) + n * 86400000).toISOString().slice(0, 10);
@@ -371,6 +372,72 @@ const RPC = {
     else { l = { id: randomUUID(), created_at: new Date().toISOString(), propietario_id: o.id, periodo: q.p_periodo, ...campos, estado: "borrador", fecha_pago: null, monto_transferido: null, referencia_pago: null }; db.liquidaciones.push(l); }
     logAccion(a, "settlement_generated", null, null, { liquidacion_id: l.id, propietario_id: o.id, periodo: l.periodo, neto, gastos_pendientes_aprobacion: pend.length, creada: nueva }, q);
     return { data: { id: l.id, creada: nueva, ...campos, gastos_pendientes: pend.length, gastos_pendientes_monto: pend.reduce((s2, r) => s2 + Number(r.monto), 0) } };
+  },
+  queue_message(q, a) { // imita public.queue_message
+    const tel = normTel(q.p_destinatario); if (!tel) return { error: P0("El teléfono del destinatario no es válido") };
+    if (!/^[a-z][a-z0-9_]{2,39}$/.test(q.p_plantilla ?? "")) return { error: P0("Plantilla no válida") };
+    if (!q.p_cuerpo?.trim() || q.p_cuerpo.length > 4000) return { error: P0("El mensaje debe tener entre 1 y 4000 caracteres") };
+    let contrato = q.p_contract_id ?? null;
+    if (q.p_cargo_id) { const i = infoCargo(q.p_cargo_id); if (!i) return { error: P0("El cargo no existe") }; contrato = i.co.id; }
+    if (q.p_dedupe_key) { const ya = db.outbound_messages.find((m) => m.dedupe_key === q.p_dedupe_key); if (ya) return { data: ya.id }; }
+    const m = { id: randomUUID(), canal: "whatsapp", destinatario: tel, destinatario_nombre: q.p_destinatario_nombre ?? null, plantilla: q.p_plantilla, variables: q.p_variables ?? {}, cuerpo: q.p_cuerpo.trim(),
+      estado: "borrador", creado_por: a.tipo, creado_por_id: a.id, aprobado_por: null, aprobado_at: null, enviado_at: null, contract_id: contrato, cargo_id: q.p_cargo_id ?? null,
+      dedupe_key: q.p_dedupe_key ?? null, proveedor: null, proveedor_msg_id: null, error: null, intentos: 0, envio_iniciado_at: null, created_at: new Date().toISOString() };
+    db.outbound_messages.push(m);
+    logAccion(a, "message_queued", null, contrato, { message_id: m.id, plantilla: m.plantilla, cargo_id: m.cargo_id }, q);
+    return { data: m.id };
+  },
+  approve_messages(q, a) {
+    if (a.tipo !== "human") return { error: err("42501", "Solo una persona puede aprobar mensajes") };
+    if (!q.p_ids?.length || q.p_ids.length > 200) return { error: P0("Selecciona entre 1 y 200 mensajes") };
+    let n = 0;
+    for (const m of db.outbound_messages) if (q.p_ids.includes(m.id) && m.estado === "borrador") {
+      Object.assign(m, { estado: "aprobado", aprobado_por: a.id, aprobado_at: new Date().toISOString() }); n++;
+      logAccion(a, "message_approved", null, m.contract_id, { message_id: m.id, plantilla: m.plantilla }, {}); db.action_log.at(-1).approved_by = a.id;
+    }
+    return { data: n };
+  },
+  discard_message(q, a) {
+    const m = db.outbound_messages.find((x) => x.id === q.p_id); if (!m) return { error: P0("El mensaje no existe") };
+    if (!["borrador", "aprobado", "fallido"].includes(m.estado)) return { error: P0("Este mensaje ya no se puede descartar") };
+    Object.assign(m, { estado: "descartado", motivo_descarte: q.p_motivo ?? null });
+    logAccion(a, "message_discarded", null, m.contract_id, { message_id: m.id }, q); return { data: null };
+  },
+  retry_message(q, a) {
+    const m = db.outbound_messages.find((x) => x.id === q.p_id); if (!m) return { error: P0("El mensaje no existe") };
+    if (m.estado !== "fallido") return { error: P0("Solo se reintentan los mensajes fallidos") };
+    Object.assign(m, { estado: "aprobado", error: null, envio_iniciado_at: null });
+    logAccion(a, "message_retry", null, m.contract_id, { message_id: m.id }, q); return { data: null };
+  },
+  mark_message_sent_manually(q, a) {
+    const m = db.outbound_messages.find((x) => x.id === q.p_id); if (!m) return { error: P0("El mensaje no existe") };
+    if (!["borrador", "aprobado", "fallido"].includes(m.estado)) return { error: P0("Este mensaje ya no se puede marcar como enviado") };
+    Object.assign(m, { estado: "enviado", enviado_at: new Date().toISOString(), proveedor: "manual", error: null, aprobado_por: m.aprobado_por ?? a.id, aprobado_at: m.aprobado_at ?? new Date().toISOString() });
+    logAccion(a, "message_sent", null, m.contract_id, { message_id: m.id, proveedor: "manual" }, q); return { data: null };
+  },
+  begin_message_send(q) {
+    const m = db.outbound_messages.find((x) => x.id === q.p_id);
+    if (!m || m.estado !== "aprobado" || (m.envio_iniciado_at && Date.parse(m.envio_iniciado_at) > Date.now() - 600000)) return { data: null };
+    m.envio_iniciado_at = new Date().toISOString(); m.intentos++;
+    return { data: { id: m.id, canal: m.canal, destinatario: m.destinatario, plantilla: m.plantilla, variables: m.variables, cuerpo: m.cuerpo, cargo_id: m.cargo_id, contract_id: m.contract_id } };
+  },
+  mark_message_sent(q, a) {
+    const m = db.outbound_messages.find((x) => x.id === q.p_id); if (!m || m.estado !== "aprobado") return { error: P0("El mensaje no está pendiente de envío") };
+    Object.assign(m, { estado: "enviado", enviado_at: new Date().toISOString(), proveedor: q.p_proveedor, proveedor_msg_id: q.p_proveedor_msg_id ?? null, error: null, envio_iniciado_at: null });
+    logAccion({ tipo: "agent", id: "system:mensajeria" }, "message_sent", null, m.contract_id, { message_id: m.id, proveedor: q.p_proveedor }, {}); return { data: null };
+  },
+  mark_message_failed(q) {
+    const m = db.outbound_messages.find((x) => x.id === q.p_id); if (!m || m.estado !== "aprobado") return { error: P0("El mensaje no está pendiente de envío") };
+    Object.assign(m, { estado: "fallido", error: String(q.p_error ?? "Error desconocido").slice(0, 500), envio_iniciado_at: null });
+    logAccion({ tipo: "agent", id: "system:mensajeria" }, "message_failed", null, m.contract_id, { message_id: m.id }, {}); return { data: null };
+  },
+  list_overdue_charges() {
+    const hoy = hoyMx();
+    return { data: db.cargos.filter((c) => c.vence < hoy && Number(c.monto) - pagadoDe(c.id) > 0).map((c) => {
+      const co = db.contratos.find((x) => x.id === c.contrato_id); const i = db.inquilinos.find((x) => x.id === co.inquilino_id); const { u, pr } = dueno(co.unidad_id);
+      return { cargo_id: c.id, contract_id: co.id, inquilino: i?.nombre, telefono_wa: normTel(i?.telefono), propiedad: pr?.nombre, unidad: u?.identificador, periodo: c.periodo, monto: c.monto,
+        saldo: Number(c.monto) - pagadoDe(c.id), vence: c.vence, dias_atraso: dias(c.vence, hoy), clabe: co.clabe_referencia ?? null, recordatorios_enviados: c.recordatorios_enviados ?? 0, ultimo_recordatorio: null };
+    }) };
   },
   request_expense_approval(q, a) {
     const g = db.gastos.find((x) => x.id === q.p_gasto_id); if (!g) return { error: P0("El gasto no existe") };

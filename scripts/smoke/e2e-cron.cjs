@@ -129,7 +129,7 @@ const sinNativa = (page) => page.evaluate(() => document.querySelectorAll("form"
   ok("configuración: guarda los datos de pago", await vis(page.getByText(/Configuración guardada/)));
 
   await page.goto(B + "/admin/recordatorios");
-  ok("recordatorios: explica que NO se envía nada automáticamente", await vis(page.getByText("El sistema no envía mensajes")));
+  ok("recordatorios: explica que NO se envía nada automáticamente", await vis(page.getByText(/nada sale sin tu aprobación/)));
   const items = page.locator("li[data-tipo]");
   ok("recordatorios: 6 de hoy (aviso, vence hoy, atraso 1 ×2, 3 y 7); sin el atraso de 2 días ni el pagado", (await items.count()) === 6, String(await items.count()));
   ok("secciones: Atrasados, Vencen hoy, Aviso previo", (await vis(page.getByRole("heading", { name: /Atrasados/ }))) && (await vis(page.getByRole("heading", { name: /Vencen hoy/ }))) && (await vis(page.getByRole("heading", { name: /Aviso previo/ }))));

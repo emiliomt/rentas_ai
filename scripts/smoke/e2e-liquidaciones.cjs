@@ -97,6 +97,14 @@ const pdfTexto = (archivo) => execFileSync("pdftotext", ["-layout", archivo, "-"
   ok("A: registrado como pagada con fecha", st.db.liquidaciones.find((l) => l.id === idA).estado === "pagada" && st.db.liquidaciones.find((l) => l.id === idA).fecha_pago === hoy
     && st.db.liquidaciones.find((l) => l.id === idA).monto_transferido === 11149.5 && st.db.liquidaciones.find((l) => l.id === idA).referencia_pago === "SPEI-0001");
   ok("A: mensaje al propietario con el enlace firmado al PDF", /^Te depositamos \$11,149\.50 de .+\. Tu estado de cuenta: http:\/\/.+\/api\/estado-cuenta\/.+/.test(await page.getByTestId("mensaje-deposito").inputValue()));
+  // «Enviar a la bandeja»: sin teléfono avisa; con teléfono deja un BORRADOR (no se envía)
+  await page.getByRole("button", { name: "Enviar a la bandeja" }).click();
+  ok("depósito → bandeja: sin teléfono del propietario avisa", await vis(page.getByText(/no tiene un teléfono válido/)));
+  await fetch(`${M}/rest/v1/propietarios?id=eq.${A.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ telefono: "81 1234 5678" }) });
+  await page.getByRole("button", { name: "Enviar a la bandeja" }).click(); await page.waitForURL(/\/admin\/recordatorios\?ok=borradores/);
+  const stM = await estado(); const bd = stM.db.outbound_messages.find((m) => m.plantilla === "deposito_liquidacion");
+  ok("depósito → bandeja: queda como borrador al teléfono del propietario, con el enlace firmado", bd && bd.estado === "borrador" && bd.destinatario === "528112345678" && /\/api\/estado-cuenta\//.test(bd.cuerpo));
+  await page.goto(B + `/admin/liquidaciones/${idA}`);
   const enlaceDep = (/http:\/\/\S+\/api\/estado-cuenta\/\S+/.exec(await page.getByTestId("mensaje-deposito").inputValue()) || [])[0];
   const rPdf = await fetch(enlaceDep, { redirect: "manual" });
   ok("enlace firmado: abre el PDF sin sesión", rPdf.status === 200 && /pdf/.test(rPdf.headers.get("content-type")) && (await rPdf.arrayBuffer()).byteLength > 1000, String(rPdf.status));
