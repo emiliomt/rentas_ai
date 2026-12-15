@@ -7,12 +7,23 @@ const coincide = (d: Doc, f: Record<string, unknown>): boolean =>
   Object.entries(f).every(([k, v]) => {
     if (k === "$and") return (v as Record<string, unknown>[]).every((s) => coincide(d, s));
     if (v && typeof v === "object" && "$in" in (v as object)) return ((v as { $in: unknown[] }).$in).includes(d[k]);
+    if (v && typeof v === "object" && ("$gte" in (v as object) || "$lt" in (v as object) || "$lte" in (v as object) || "$gt" in (v as object))) {
+      const o = v as { $gte?: string; $gt?: string; $lt?: string; $lte?: string }, x = d[k] as string;
+      return (o.$gte === undefined || x >= o.$gte) && (o.$gt === undefined || x > o.$gt) && (o.$lt === undefined || x < o.$lt) && (o.$lte === undefined || x <= o.$lte);
+    }
     return d[k] === v;
   });
 
 export function col<T extends Doc>(docs: T[], gancho?: () => void): ColeccionEscritura<T> {
   return {
-    find: (f) => ({ toArray: async () => docs.filter((d) => coincide(d, f)).map((d) => structuredClone(d)) }),
+    find: (f, op) => ({
+      toArray: async () => {
+        let r = docs.filter((d) => coincide(d, f)).map((d) => structuredClone(d));
+        const orden = Object.entries(op?.sort ?? {});
+        if (orden.length) r = r.sort((a, b) => { for (const [k, dir] of orden) { const c = String(a[k] ?? "").localeCompare(String(b[k] ?? "")); if (c) return c * dir; } return 0; });
+        return op?.limit ? r.slice(0, op.limit) : r;
+      },
+    }),
     findOne: async (f) => { const d = docs.find((x) => coincide(x, f)); return d ? structuredClone(d) : null; },
     insertOne: async (d) => { gancho?.(); docs.push(structuredClone(d)); },
     replaceOne: async (f, d) => { const i = docs.findIndex((x) => coincide(x, f)); if (i >= 0) docs[i] = structuredClone(d); },

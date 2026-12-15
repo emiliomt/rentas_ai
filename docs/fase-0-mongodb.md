@@ -174,3 +174,22 @@ Capa de datos entregada (sin cambiar pantallas): `src/lib/db/{incidencias,coloca
 **Responsabilidades que pasan a la capa HTTP en el corte:** `create_incident` y `queue_message` son las únicas operaciones de estas áreas en la lista permitida de n8n (`agente.ts`); el endpoint debe rechazar cualquier otra. Las operaciones `comenzarEnvio`/`marcarEnviado`/`marcarFallido` solo las invoca el servidor de la app.
 
 **Pendiente:** probar las tres transacciones contra un Atlas real; `action_log` (colección `accionesLog` solo inserción, índices y vistas de minutos ahorrados), recordatorios (`recordatorios_log`), y el corte único.
+
+## 13. Bitácora de acciones y recordatorios
+
+Capa de datos entregada (sin cambiar pantallas): `src/lib/db/bitacora-*.ts`, `recordatorios-*.ts`, `bitacora-indices.ts`; `enTransaccionRecMongo`.
+
+**Bitácora (`action_log` → colección `accionesLog`).**
+- **Solo inserción.** Cada operación escribe sus entradas dentro de su propia transacción (ya lo hacían cargos, pagos, gastos, liquidaciones, incidencias, colocación y mensajes). `RepoBitacora` solo **lee** (`listar` con filtros por unidad, contrato, tipo y rango, límite 1–500; `resumenMinutos` por tipo y por humano/agente) y solo para administradores; el propietario no ve nada.
+- Postgres lo garantiza con triggers de inmutabilidad. En Mongo se garantiza **por permisos**: el usuario de base de datos de la app debe tener un rol personalizado con **solo `insert` y `find`** sobre `accionesLog` (sin `update`/`remove`), más un **validador de esquema** que el script de exportación aplica al crear la colección (`VALIDADOR_BITACORA`). Un usuario aparte, usado solo para migrar, es el único con permiso de escribir más.
+- `MINUTOS_POR_ACCION` (`bitacora-tipos.ts`) unifica en un solo lugar los minutos por tipo de acción; una prueba lo compara contra todos los `insert into action_minutes` de las migraciones (hoy 45 tipos) para que no se desvíe.
+- Postgres distingue solo humano/agente; en Mongo `actorTipo` conserva `usuario | agente | cron | webhook`. Al exportar, `human` pasa a `usuario`, un actor `system:*` a `cron` y el resto a `agente`.
+- **Exportación**: lee `action_log` por páginas, aplica el validador, y escribe con `$setOnInsert` (inserta lo que falte, nunca reemplaza ni borra), verificando por huella.
+
+**Recordatorios (`recordatorios_log` → colección `recordatoriosLog`).** Portan `register_reminder_sent` y `undo_reminder_sent`: una marca por (cargo, tipo, día) —el `_id` es `cargoId:tipo:fecha`, que reemplaza a la restricción única—; solo la primera del día suma al contador del cargo (que se reescribe con `version + 1` para que dos marcas simultáneas choquen), deshacer solo quita la de hoy y nunca baja de cero, y cada cambio deja su entrada en la bitácora en la misma transacción. Una carrera entre dos marcas simultáneas aborta con clave duplicada y se reintenta una vez. `borrarDeCargo` es la implementación del puerto `borrarRecordatorios` de cargos (se invoca dentro de la transacción de `delete_charge`). Solo la lee un administrador.
+
+**Hallazgo corregido en esta etapa:** `asignarClabe` de Mongo no coincidía con `assign_clabe`: no validaba el dígito verificador, no exigía contrato en borrador/activo, no era idempotente, permitía reasignar y no registraba `clabe_assigned`. Ya se comporta igual que la función SQL (con un puerto opcional de bitácora) y su prueba se actualizó.
+
+**Otros cambios menores:** `find` de las colecciones acepta `sort` y `limit` (la bitácora ordena y limita en la base, no en memoria).
+
+**Pendiente (antes del corte):** probar las transacciones y el rol de solo inserción contra un Atlas real; el resumen de minutos usa `find` y pasará a `aggregate` si el volumen lo pide.

@@ -1,3 +1,4 @@
+import { digitoVerificadorClabe } from "@/lib/clabe";
 import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Actor } from "./tipos";
@@ -47,13 +48,13 @@ const CONT: FilaContrato[] = [
 ];
 const dueñoDe = (uid: string) => PROPS.find((p) => p.id === UNIS.find((u) => u.id === uid)!.propiedad_id)!.propietario_id;
 
-function nuevoMongo(dependientes: string[] = []) {
+function nuevoMongo(dependientes: string[] = [], bitacora?: NonNullable<Parameters<typeof repositorioClusterMongo>[1]["bitacora"]>) {
   const unidades = UNIS.map((u) => docDeUnidadFila(u, dueñoDe(u.id)));
   const contratos = CONT.map((c) => docDeContratoFila(c, dueñoDe(c.unidad_id)));
   const repo = repositorioClusterMongo({
     propiedades: coleccion(PROPS.map(docDePropiedadFila) as never), unidades: coleccion(unidades as never),
     inquilinos: coleccion(INQS.map(docDeInquilinoFila) as never), contratos: coleccion(contratos as never),
-  }, { tieneDependientes: async (id) => dependientes.includes(id) });
+  }, { tieneDependientes: async (id) => dependientes.includes(id), bitacora });
   return { repo, unidades, contratos };
 }
 
@@ -151,9 +152,15 @@ describe("clúster contratos · Mongo: reglas de negocio", () => {
     const { repo } = nuevoMongo();
     const c = await repo.contratos.actualizar(admin, "k1", { diaPago: 7, ...({ clabeReferencia: "999999999999999999" } as object) });
     expect(c).toMatchObject({ diaPago: 7, clabeReferencia: "012345678901234567" });
-    await repo.contratos.asignarClabe(admin, "k2", "112345678901234567", "mock");
-    expect((await repo.contratos.obtener(admin, "k2"))!.clabeReferencia).toBe("112345678901234567");
-    expect(await codigo(repo.contratos.asignarClabe(admin, "k2", "012345678901234567", "mock"))).toBe("datos_invalidos");
+    const valida = (p17: string) => p17 + digitoVerificadorClabe(p17);
+    const c1 = valida("11234567890123456"), c2 = valida("21234567890123456");
+    await repo.contratos.asignarClabe(admin, "k2", c1, " mock ");
+    expect((await repo.contratos.obtener(admin, "k2"))!).toMatchObject({ clabeReferencia: c1, clabeProveedor: "mock" });
+    await repo.contratos.asignarClabe(admin, "k2", c1, "mock"); // idempotente
+    expect(await codigo(repo.contratos.asignarClabe(admin, "k2", c2, "mock"))).toBe("datos_invalidos"); // ya tiene otra
+    expect(await codigo(repo.contratos.asignarClabe(admin, "k1", c1, "mock"))).toBe("datos_invalidos"); // k1 ya tiene la suya
+    expect(await codigo(repo.contratos.asignarClabe(admin, "k2", c1.slice(0, 17) + ((Number(c1[17]) + 1) % 10), "mock"))).toBe("datos_invalidos"); // dígito verificador
+    expect(await codigo(repo.contratos.asignarClabe(admin, "nada", c2, "mock"))).toBe("no_encontrado");
     expect(await codigo(repo.contratos.asignarClabe(admin, "k2", "123", "mock"))).toBe("datos_invalidos");
   });
 });
@@ -199,5 +206,18 @@ describe("errorDeDb (Supabase → mismos códigos que Mongo)", () => {
     expect(cod({ code: "P0001", message: "La CLABE solo se asigna con assign_clabe()" })).toBe("clabe_protegida");
     expect(cod({ code: "23514", message: "check" })).toBe("datos_invalidos");
     expect(cod({ code: "XX000", message: "boom" })).toBe("otro");
+  });
+});
+
+describe("asignarClabe · bitácora", () => {
+  it("registra clabe_assigned con quién la asignó; la repetición idempotente no registra de nuevo", async () => {
+    const eventos: { tipo: string; unidadId: string; contratoId: string; minutos: number; payload: Record<string, unknown>; ejecutor: { id: string | null } }[] = [];
+    const { repo } = nuevoMongo([], async (e) => { eventos.push(e); });
+    const clabe = "11234567890123456" + digitoVerificadorClabe("11234567890123456");
+    const ejecutor = { tipo: "usuario" as const, id: "u-1" };
+    await repo.contratos.asignarClabe(admin, "k2", clabe, "", { ejecutor });
+    await repo.contratos.asignarClabe(admin, "k2", clabe, "", { ejecutor });
+    await repo.contratos.asignarClabe(admin, "k2", clabe, "mock"); // sin ejecutor: no registra
+    expect(eventos).toEqual([{ tipo: "clabe_assigned", unidadId: "u3", contratoId: "k2", minutos: 2, payload: { clabe, proveedor: "mock" }, ejecutor }]);
   });
 });

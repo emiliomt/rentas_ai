@@ -2,6 +2,8 @@ import { aCentavos } from "./transformar.ts";
 import type { DocIncidencia } from "./incidencias-mongo.ts";
 import type { DocMensaje } from "./mensajes-mongo.ts";
 import type { DocAplicante } from "./colocacion-mongo.ts";
+import type { DocBitacora } from "./pagos-mongo.ts";
+import type { DocRecordatorio } from "./recordatorios-mongo.ts";
 
 export type FilaIncidencia = {
   id: string; unidad_id: string; descripcion: string; prioridad: string; estado: string; fotos: string[] | null; fecha: string; resuelta_en: string | null; created_at: string; updated_at: string;
@@ -38,4 +40,19 @@ export const docDeAplicanteFila = (f: FilaAplicante): DocAplicante => ({
   referencias: f.referencias ?? [], documentos: (f.documentos ?? []).map((d) => ({ tipo: d.tipo, path: d.path, nombre: d.nombre ?? "archivo", subidoEn: d.subido_at ?? "" })), notas: f.notas,
   decididoPor: f.decidido_por, decididoEn: f.decidido_at, decisionMotivo: f.decision_motivo, evaluacionAlDecidir: f.evaluacion_al_decidir,
   inquilinoId: f.inquilino_id, contratoId: f.contrato_id, creadoEn: f.created_at, actualizadoEn: f.updated_at,
+});
+
+export type FilaAccion = {
+  id: string; unit_id: string | null; contract_id: string | null; actor_type: "human" | "agent"; actor_id: string; action_type: string; minutes: number | string;
+  approved_by: string | null; payload: Record<string, unknown>; created_at: string;
+};
+export type FilaRecordatorio = { cargo_id: string; tipo: string; fecha: string; marcado_enviado_en: string | null; por: string | null };
+
+/** Postgres solo distingue humano/agente; el sistema (`system:*`) se reconoce por su id y pasa a `cron`. */
+export const docDeAccionFila = (f: FilaAccion): DocBitacora => ({
+  _id: f.id, tipo: f.action_type, actorTipo: f.actor_type === "human" ? "usuario" : f.actor_id.startsWith("system:") ? "cron" : "agente", actorId: f.actor_id,
+  unidadId: f.unit_id, contratoId: f.contract_id, minutos: Number(f.minutes), aprobadoPor: f.approved_by, payload: f.payload, creadoEn: f.created_at,
+});
+export const docDeRecordatorioFila = (f: FilaRecordatorio): DocRecordatorio => ({
+  _id: `${f.cargo_id}:${f.tipo}:${f.fecha}`, cargoId: f.cargo_id, tipo: f.tipo as DocRecordatorio["tipo"], fecha: f.fecha, marcadoEnviadoEn: f.marcado_enviado_en, por: f.por,
 });

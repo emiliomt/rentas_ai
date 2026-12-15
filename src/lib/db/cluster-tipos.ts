@@ -1,3 +1,4 @@
+import type { Ejecutor } from "./cargos-tipos";
 import type { Actor } from "./tipos";
 
 /** Error de reglas de negocio con código estable (igual en Supabase y Mongo) y mensaje curado en es-MX. */
@@ -34,7 +35,8 @@ export interface RepoContratos {
   crear(actor: Actor, datos: EntradaContrato): Promise<Contrato>;
   actualizar(actor: Actor, id: string, datos: Partial<EntradaContrato>): Promise<Contrato>;
   eliminar(actor: Actor, id: string): Promise<void>;
-  asignarClabe(actor: Actor, id: string, referencia: string, proveedor: string): Promise<void>;
+  /** Idempotente si ya tiene esa CLABE. `opciones.ejecutor` identifica a quien actúa para la bitácora (`clabe_assigned`). */
+  asignarClabe(actor: Actor, id: string, referencia: string, proveedor: string, opciones?: { ejecutor?: Ejecutor; minutos?: number | null }): Promise<void>;
 }
 export interface RepoUnidades {
   listar(actor: Actor): Promise<Unidad[]>;

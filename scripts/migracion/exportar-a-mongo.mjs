@@ -14,7 +14,8 @@ import { docDeEventoFila, docDePagoFila, docDePendienteFila } from "../../src/li
 import { docDeAprobacionFila, docDeGastoFila, docDeLiquidacionFila } from "../../src/lib/db/liquidacion-transformar.ts";
 import { INDICES_LIQUIDACION } from "../../src/lib/db/liquidacion-indices.ts";
 import { INDICES_COLOCACION, INDICES_INCIDENCIAS, INDICES_MENSAJES } from "../../src/lib/db/operaciones-indices.ts";
-import { docDeAplicanteFila, docDeIncidenciaFila, docDeMensajeFila } from "../../src/lib/db/operaciones-transformar.ts";
+import { INDICES_BITACORA, INDICES_RECORDATORIOS, VALIDADOR_BITACORA } from "../../src/lib/db/bitacora-indices.ts";
+import { docDeAccionFila, docDeAplicanteFila, docDeIncidenciaFila, docDeMensajeFila, docDeRecordatorioFila } from "../../src/lib/db/operaciones-transformar.ts";
 import {
   docDeCargoFila, docDeContratoFila, docDeInquilinoFila, docDePropiedadFila, docDeUnidadFila,
 } from "../../src/lib/db/cluster-transformar.ts";
@@ -33,6 +34,15 @@ const COLS = "id, nombre, email, telefono, rfc, clabe, tipo_comision, comision_v
 
 const CONTRATO = "id, unidad_id, inquilino_id, renta_mensual, deposito, dia_pago, fecha_inicio, fecha_fin, archivo_pdf, estado, tiene_garantia, garantia_pct, garantia_tope_meses, proveedor_garantia, poliza_numero, poliza_vigencia, clabe_referencia, clabe_proveedor";
 const leer = async (q) => { const { data, error } = await q; if (error) fallar(`No se pudo leer Supabase: ${error.message}`); return data ?? []; };
+// PostgREST devuelve como máximo 1,000 filas por consulta: la bitácora se lee por páginas estables (created_at, id).
+async function leerTodo(tabla, columnas) {
+  const filas = [];
+  for (let desde = 0; ; desde += 1000) {
+    const pagina = await leer(sb.from(tabla).select(columnas).order("created_at", { ascending: true }).order("id", { ascending: true }).range(desde, desde + 999));
+    filas.push(...pagina);
+    if (pagina.length < 1000) return filas;
+  }
+}
 const props = await leer(sb.from("propietarios").select(COLS));
 const cfg = (await leer(sb.from("configuracion").select("comision_default_pct, dias_gracia, dias_aviso_previo, umbral_aprobacion_gasto, colocacion_ingreso_multiplo, colocacion_buro_sin_graves, colocacion_min_referencias, colocacion_antiguedad_min_meses").eq("id", 1)))[0] ?? null;
 const propiedades = await leer(sb.from("propiedades").select("id, nombre, direccion, ciudad, propietario_id"));
@@ -48,6 +58,8 @@ const liquidaciones = await leer(sb.from("liquidaciones").select("id, propietari
 const incidencias = await leer(sb.from("incidencias").select("id, unidad_id, descripcion, prioridad, estado, fotos, fecha, resuelta_en, created_at, updated_at"));
 const mensajes = await leer(sb.from("outbound_messages").select("id, canal, destinatario, destinatario_nombre, plantilla, variables, cuerpo, estado, creado_por, creado_por_id, aprobado_por, aprobado_at, enviado_at, contract_id, cargo_id, dedupe_key, proveedor, proveedor_msg_id, error, intentos, envio_iniciado_at, motivo_descarte, created_at"));
 const aplicantes = await leer(sb.from("applicants").select("id, unidad_id, etapa, nombre, telefono, email, renta_propuesta, ingreso_mensual_declarado, ingreso_verificado, empleador, antiguedad_meses, buro_resultado, referencias, documentos, notas, decidido_por, decidido_at, decision_motivo, evaluacion_al_decidir, inquilino_id, contrato_id, created_at, updated_at"));
+const acciones = await leerTodo("action_log", "id, unit_id, contract_id, actor_type, actor_id, action_type, minutes, approved_by, payload, created_at");
+const recordatorios = await leer(sb.from("recordatorios_log").select("cargo_id, tipo, fecha, marcado_enviado_en, por"));
 const cargos = await leer(sb.from("cargos").select("id, contrato_id, periodo, monto, vence, estado, recordatorios_enviados"));
 
 const docsProps = (props ?? []).map(docDePropietarioFila);
@@ -82,15 +94,22 @@ const conjuntos = {
   incidencias: incidencias.map((i) => docDeIncidenciaFila(i, propDeUnidad.get(i.unidad_id))),
   mensajes: mensajes.map(docDeMensajeFila),
   aplicantes: aplicantes.map(docDeAplicanteFila),
+  recordatoriosLog: recordatorios.map(docDeRecordatorioFila),
   cargos: cargos.map((c) => { const u = unidadDeContrato.get(c.contrato_id); return docDeCargoFila(c, u, propDeUnidad.get(u)); }),
 };
 console.log(`Origen: ${docsProps.length} propietarios, configuración ${docCfg ? "sí" : "NO"}, ` + Object.entries(conjuntos).map(([k, v]) => `${v.length} ${k}`).join(", ") + ".");
 if (dry) { console.log("--dry-run: no se escribió nada."); process.exit(0); }
 
+const docsAcciones = acciones.map(docDeAccionFila);
+console.log(`Bitácora: ${docsAcciones.length} acciones.`);
 const { MongoClient } = await import("mongodb");
 const cliente = await new MongoClient(uri).connect();
 try {
   const db = cliente.db(process.env.MONGODB_DB?.trim() || "anzu_rentas");
+  // La bitácora es de solo inserción: colección con validador de esquema; el usuario de la app recibe solo `insert` y `find` (ver docs).
+  const existe = (await db.listCollections({ name: "accionesLog" }).toArray()).length > 0;
+  if (!existe) await db.createCollection("accionesLog", { validator: VALIDADOR_BITACORA });
+  else await db.command({ collMod: "accionesLog", validator: VALIDADOR_BITACORA });
   const P = db.collection("propietarios");
   const C = db.collection("configuracion");
   await P.createIndex({ email: 1 }, { unique: true });
@@ -122,6 +141,18 @@ try {
     if (destinoC.length !== docs.length || huella(ord(destinoC)) !== huella(ord(docs))) fallar(`Verificación fallida en ${nombre}.`);
     console.log(`✔ ${nombre}: ${destinoC.length} documentos idénticos (huella).`);
   }
+
+  // Bitácora: se inserta lo que falte (`$setOnInsert`), nunca se reemplaza ni se borra nada del destino.
+  for (const i of [...INDICES_BITACORA, ...INDICES_RECORDATORIOS]) await db.collection(i.coleccion).createIndex(i.llave, i.opciones);
+  const LOG = db.collection("accionesLog");
+  for (let i = 0; i < docsAcciones.length; i += 1000) {
+    await LOG.bulkWrite(docsAcciones.slice(i, i + 1000).map((d) => ({ updateOne: { filter: { _id: d._id }, update: { $setOnInsert: d }, upsert: true } })));
+  }
+  const ids = docsAcciones.map((d) => d._id);
+  const enDestino = ids.length ? await LOG.find({ _id: { $in: ids } }).toArray() : [];
+  const ordL = (xs) => [...xs].sort((a, b) => a._id.localeCompare(b._id));
+  if (enDestino.length !== docsAcciones.length || huella(ordL(enDestino)) !== huella(ordL(docsAcciones))) fallar("Verificación fallida en accionesLog.");
+  console.log(`✔ accionesLog: ${enDestino.length} acciones idénticas (huella); la colección no se reemplaza ni se borra.`);
 
   const destino = await P.find({}).toArray();
   const ok = destino.length === docsProps.length

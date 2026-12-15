@@ -4,6 +4,7 @@ import type { ColeccionesLiq } from "./liquidacion-mongo";
 import type { ColeccionesInc } from "./incidencias-mongo";
 import type { ColeccionesMsg } from "./mensajes-mongo";
 import type { ColeccionesColocacion } from "./colocacion-mongo";
+import type { ColeccionesRec } from "./recordatorios-mongo";
 
 /** Subconjunto del driver de MongoDB que usa el adaptador (permite probarlo con un doble). */
 export interface SesionLike { withTransaction<T>(fn: () => Promise<T>, opciones?: Record<string, unknown>): Promise<T>; endSession(): Promise<void> }
@@ -11,7 +12,7 @@ export interface ClienteLike { startSession(): SesionLike }
 export interface DbLike { collection(nombre: string): CollectionDriver }
 type Opc = { session?: SesionLike };
 export interface CollectionDriver {
-  find(f: Record<string, unknown>, o?: Opc): { toArray(): Promise<unknown[]> };
+  find(f: Record<string, unknown>, o?: Opc & { sort?: Record<string, 1 | -1>; limit?: number }): { toArray(): Promise<unknown[]> };
   findOne(f: Record<string, unknown>, o?: Opc): Promise<unknown | null>;
   insertOne(d: unknown, o?: Opc): Promise<unknown>;
   replaceOne(f: Record<string, unknown>, d: unknown, o?: Opc): Promise<unknown>;
@@ -22,7 +23,7 @@ export interface CollectionDriver {
 export function conSesion<T>(col: CollectionDriver, sesion?: SesionLike): ColeccionEscritura<T> {
   const o: Opc | undefined = sesion ? { session: sesion } : undefined;
   return {
-    find: (f) => col.find(f, o) as { toArray(): Promise<T[]> },
+    find: (f, op) => col.find(f, op ? { ...o, ...op } : o) as { toArray(): Promise<T[]> },
     findOne: (f) => col.findOne(f, o) as Promise<T | null>,
     insertOne: (d) => col.insertOne(d, o),
     replaceOne: (f, d) => col.replaceOne(f, d, o),
@@ -72,6 +73,11 @@ export const coleccionesColocacion = (db: DbLike, sesion?: SesionLike): Coleccio
   contratos: conSesion(db.collection("contratos"), sesion), configuracion: conSesion(db.collection("configuracion"), sesion), accionesLog: conSesion(db.collection("accionesLog"), sesion),
 });
 export const enTransaccionColocacionMongo = (client: ClienteLike, db: DbLike) => transaccionGenerica(client, (s) => coleccionesColocacion(db, s));
+
+export const coleccionesRec = (db: DbLike, sesion?: SesionLike): ColeccionesRec => ({
+  recordatorios: conSesion(db.collection("recordatoriosLog"), sesion), cargos: conSesion(db.collection("cargos"), sesion), accionesLog: conSesion(db.collection("accionesLog"), sesion),
+});
+export const enTransaccionRecMongo = (client: ClienteLike, db: DbLike) => transaccionGenerica(client, (s) => coleccionesRec(db, s));
 
 export const enTransaccionLiqMongo = (client: ClienteLike, db: DbLike) => transaccionGenerica(client, (s) => coleccionesLiq(db, s));
 

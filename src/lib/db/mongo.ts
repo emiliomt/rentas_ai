@@ -3,7 +3,7 @@ import { configuracionDeDoc, propietarioDeDoc, type DocConfiguracion, type DocPr
 
 /** Subconjunto de la API de colección de MongoDB que usa el piloto (permite una colección en memoria en pruebas). */
 export interface ColeccionLike<T> {
-  find(filtro: Record<string, unknown>): { toArray(): Promise<T[]> };
+  find(filtro: Record<string, unknown>, opciones?: { sort?: Record<string, 1 | -1>; limit?: number }): { toArray(): Promise<T[]> };
   findOne(filtro: Record<string, unknown>): Promise<T | null>;
 }
 

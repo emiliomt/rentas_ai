@@ -114,9 +114,9 @@ export function repositorioClusterSupabase(sb: SupabaseClient): RepositorioClust
         const { error } = await sb.from("contratos").delete().eq("id", id);
         if (error) throw errorDeDb(error);
       },
-      async asignarClabe(_a, id, referencia, proveedor) {
+      async asignarClabe(_a, id, referencia, proveedor, opciones) {
         // La CLABE solo cambia por la función de la base (el trigger bloquea escrituras directas).
-        const { error } = await sb.rpc("assign_clabe", { p_contrato_id: id, p_clabe: referencia, p_proveedor: proveedor });
+        const { error } = await sb.rpc("assign_clabe", { p_contrato_id: id, p_clabe: referencia, p_proveedor: proveedor, p_actor_id: opciones?.ejecutor?.id ?? null, p_minutes: opciones?.minutos ?? null });
         if (error) throw errorDeDb(error);
       },
     },

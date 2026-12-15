@@ -8,6 +8,8 @@ import {
 } from "./cluster-transformar";
 import { filtroDeAlcance, type ColeccionLike } from "./mongo";
 import { aCentavos } from "./transformar";
+import { clabeValida } from "@/lib/clabe";
+import type { Ejecutor } from "./cargos-tipos";
 
 export interface ColeccionEscritura<T> extends ColeccionLike<T> {
   insertOne(doc: T): Promise<unknown>;
@@ -22,7 +24,11 @@ export type ColeccionesCluster = {
   contratos: ColeccionEscritura<DocContrato>;
 };
 /** Puertos hacia lo que todavía vive en otro almacén (cargos/pagos): el contrato no se puede borrar si tiene historial. */
-export type PuertosCluster = { tieneDependientes: (contratoId: string) => Promise<boolean> };
+export type PuertosCluster = {
+  tieneDependientes: (contratoId: string) => Promise<boolean>;
+  /** Bitácora (`accionesLog`): hoy solo la usa `asignarClabe` (`clabe_assigned`). */
+  bitacora?: (e: { tipo: string; ejecutor: Ejecutor; unidadId: string; contratoId: string; minutos: number; payload: Record<string, unknown> }) => Promise<void>;
+};
 
 /** Índices que Mongo debe tener (equivalen a los únicos parciales de Postgres). */
 export const INDICES_CONTRATOS = [
@@ -159,14 +165,21 @@ export function repositorioClusterMongo(c: ColeccionesCluster, puertos: PuertosC
         await sincronizarUnidad(actual.unidadId);
       },
 
-      async asignarClabe(a, id, referencia, proveedor) {
+      async asignarClabe(a, id, referencia, proveedor, opciones) {
         exigirAdmin(a);
-        if (!/^[0-9]{18}$/.test(referencia)) throw new ErrorNegocio("datos_invalidos", "La CLABE debe tener 18 dígitos.");
         const actual = await c.contratos.findOne({ _id: id });
-        if (!actual) throw new ErrorNegocio("no_encontrado", "El contrato ya no existe.");
+        if (!actual) throw new ErrorNegocio("no_encontrado", "El contrato no existe");
+        if (actual.estado !== "borrador" && actual.estado !== "activo") throw new ErrorNegocio("datos_invalidos", "Solo los contratos en borrador o activos reciben CLABE");
+        if (!clabeValida(referencia)) throw new ErrorNegocio("datos_invalidos", "La CLABE no es válida (18 dígitos con dígito verificador correcto)");
+        if (actual.clabe.referencia === referencia) return; // idempotente
+        if (actual.clabe.referencia) throw new ErrorNegocio("datos_invalidos", "El contrato ya tiene una CLABE asignada");
         const otro = await c.contratos.findOne({ "clabe.referencia": referencia });
-        if (otro && otro._id !== id) throw new ErrorNegocio("datos_invalidos", "Esa CLABE ya está asignada a otro contrato.");
-        await c.contratos.replaceOne({ _id: id }, { ...actual, clabe: { referencia, proveedor } });
+        if (otro && otro._id !== id) throw new ErrorNegocio("datos_invalidos", "Esa CLABE ya está asignada a otro contrato");
+        const prov = proveedor.trim() || "mock";
+        await c.contratos.replaceOne({ _id: id }, { ...actual, clabe: { referencia, proveedor: prov } });
+        if (opciones?.ejecutor && puertos.bitacora) {
+          await puertos.bitacora({ tipo: "clabe_assigned", ejecutor: opciones.ejecutor, unidadId: actual.unidadId, contratoId: id, minutos: opciones.minutos ?? 2, payload: { clabe: referencia, proveedor: prov } });
+        }
       },
     },
   };
