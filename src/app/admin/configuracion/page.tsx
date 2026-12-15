@@ -14,11 +14,15 @@ const CAMPOS: Campo[] = [
     ayuda: "Recordatorio de WhatsApp N días antes del vencimiento. 0 = sin aviso previo." },
   { nombre: "comision_default_pct", etiqueta: "Comisión por defecto (%)", tipo: "number", paso: "0.01", min: "0", max: "100", inputMode: "decimal", requerido: true,
     ayuda: "Se propone al dar de alta un propietario nuevo. No cambia la de los propietarios existentes." },
+  { nombre: "umbral_aprobacion_gasto", etiqueta: "Aprobación de gastos mayores a (MXN)", tipo: "number", paso: "0.01", min: "0", inputMode: "decimal", requerido: true, mitad: true,
+    ayuda: "Un gasto que se cobra al propietario y supera este monto espera su aprobación (enlace de un solo uso) antes de entrar a la liquidación." },
+  { nombre: "dia_liquidacion", etiqueta: "Día de liquidación", tipo: "number", paso: "1", min: "1", max: "28", inputMode: "numeric", requerido: true, mitad: true,
+    ayuda: "Ese día el cron diario deja listos los borradores del mes anterior; tú los revisas y marcas el pago." },
   { nombre: "datos_pago", etiqueta: "Datos de pago para los recordatorios", tipo: "textarea",
     ayuda: "Solo de respaldo: si el contrato tiene su CLABE propia, el recordatorio usa esa. Máx. 500 caracteres." },
 ];
 
-const CLAVES = ["dias_gracia", "dias_aviso_previo", "comision_default_pct", "datos_pago"];
+const CLAVES = ["dias_gracia", "dias_aviso_previo", "comision_default_pct", "umbral_aprobacion_gasto", "dia_liquidacion", "datos_pago"];
 
 export default async function ConfiguracionPage() {
   const supabase = await createClient();

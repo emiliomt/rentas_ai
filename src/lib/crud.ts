@@ -63,7 +63,7 @@ export function mensajeDeDb(error: ErrorDb, contexto: "guardar" | "eliminar"): s
   }
   if (error.code === "23514") {
     // Mensajes de nuestros triggers (liquidación congelada, pago que excede el saldo): en español y sin datos internos.
-    if (/liquidaci[oó]n|excede el saldo/i.test(msg)) return msg;
+    if (/liquidaci[oó]n|excede el saldo|referencia de la transferencia|monto transferido|referencia es demasiado larga/i.test(msg)) return msg;
     return "Algún dato no cumple las reglas del sistema. Revisa los campos.";
   }
   if (error.code === "42501") return "No tienes permiso para esta operación.";

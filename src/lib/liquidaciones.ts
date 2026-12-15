@@ -1,11 +1,15 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { calcularLiquidacion, liquidacionDesactualizada, saldoArrastrado, sinMovimientos, type ResultadoLiquidacion } from "@/domain/liquidacion";
+import { calcularLiquidacion, codigoDeGenerar, liquidacionDesactualizada, saldoArrastrado, type GenerarResultado, type ResultadoLiquidacion } from "@/domain/liquidacion";
+
+export type { GenerarResultado };
 import { hoyMx, mesDeParametro, primerDiaMes, sumarMeses } from "@/lib/dates";
 
 export type LiquidacionFila = {
   id: string; propietario_id: string; periodo: string; rentas_cobradas: number; comision_pct: number; comision: number;
   gastos: number; saldo_anterior: number; neto: number; estado: "borrador" | "pagada"; fecha_pago: string | null;
+  /** Datos del depósito (null en las liquidaciones pagadas antes de la Fase 3). */
+  monto_transferido?: number | null; referencia_pago?: string | null;
 };
 export type PagoLinea = { pago_id: string; fecha: string; monto: number; metodo: string; propiedad: string; unidad: string; periodo_cargo: string };
 export type GastoLinea = { gasto_id: string; fecha: string; concepto: string; categoria: string; monto: number; proveedor: string | null; propiedad: string; unidad: string };
@@ -38,7 +42,8 @@ export async function cargarMovimientos(
     qg = qg.eq("liquidacion_id", o.liquidacion!.id);
   } else {
     qp = qp.is("liquidacion_id", null).lt("fecha", finPeriodo(o.periodo));
-    qg = qg.is("liquidacion_id", null).lt("fecha", finPeriodo(o.periodo));
+    // los gastos pendientes de aprobación del propietario (o rechazados) no se le cobran
+    qg = qg.is("liquidacion_id", null).lt("fecha", finPeriodo(o.periodo)).in("aprobacion", ["no_requerida", "aprobado"]);
   }
   const [p, g] = await Promise.all([qp, qg]);
   return { pagos: (p.data ?? []) as unknown as PagoLinea[], gastos: (g.data ?? []) as unknown as GastoLinea[], error: !!(p.error || g.error) };
@@ -60,38 +65,18 @@ export async function calcularActual(supabase: SupabaseClient, p: { propietarioI
   return { ...mov, resultado };
 }
 
-export type GenerarResultado =
-  | { ok: true; id: string }
-  | { ok: false; codigo: "no-existe" | "pagada" | "sin-movimientos" | "periodo" | "db" }
-  /** Hay un borrador anterior abierto: hay que cerrarlo primero (evita contar dos veces los mismos movimientos). */
-  | { ok: false; codigo: "orden"; periodoPendiente: string };
-
-/** Calcula y guarda (crea o actualiza) el borrador de un propietario/periodo. */
+/** Crea o actualiza el borrador de un propietario/periodo: el cálculo vive en Postgres (generate_settlement). */
 export async function generarBorrador(supabase: SupabaseClient, propietarioId: string, periodoParam: string): Promise<GenerarResultado> {
   const periodo = periodoValido(periodoParam);
   if (!periodo) return { ok: false, codigo: "periodo" };
-  const { data: prop } = await supabase.from("propietarios").select("id, comision_pct").eq("id", propietarioId).maybeSingle();
-  if (!prop) return { ok: false, codigo: "no-existe" };
-  const { data: existente } = await supabase.from("liquidaciones").select("*").eq("propietario_id", propietarioId).eq("periodo", periodo).maybeSingle();
-  if (existente?.estado === "pagada") return { ok: false, codigo: "pagada" };
-
-  // Cada liquidación barre lo que aún no se liquidó: con un borrador anterior abierto, ambas incluirían lo mismo
-  // y el saldo arrastrado saldría mal. Se cierra en orden.
-  const { data: abierto } = await supabase.from("liquidaciones").select("periodo").eq("propietario_id", propietarioId)
-    .eq("estado", "borrador").lt("periodo", periodo).order("periodo").limit(1).maybeSingle();
-  if (abierto) return { ok: false, codigo: "orden", periodoPendiente: (abierto.periodo as string).slice(0, 7) };
-
-  const { resultado: r, error } = await calcularActual(supabase, { propietarioId, periodo, comisionPct: Number(prop.comision_pct) });
-  if (error) return { ok: false, codigo: "db" };
-  if (sinMovimientos(r) && !existente) return { ok: false, codigo: "sin-movimientos" };
-
-  // Crea o actualiza el borrador y deja registro en action_log (función de Postgres; en la Fase 3 el cálculo también pasa a SQL).
-  const { data, error: e } = await supabase.rpc("save_settlement_draft", {
-    p_propietario_id: propietarioId, p_periodo: periodo, p_rentas_cobradas: r.rentasCobradas, p_comision_pct: r.comisionPct,
-    p_comision: r.comision, p_gastos: r.gastos, p_saldo_anterior: r.saldoAnterior, p_neto: r.neto,
-  });
-  if (e || !data) console.error("[liquidaciones] save_settlement_draft falló", e?.code, e?.message);
-  return e || !data ? { ok: false, codigo: "db" } : { ok: true, id: data as string };
+  const { data, error } = await supabase.rpc("generate_settlement", { p_propietario_id: propietarioId, p_periodo: periodo });
+  if (error) {
+    const r = error.code === "P0001" ? codigoDeGenerar(error.message) : ({ ok: false, codigo: "db" } as const);
+    if (!r.ok && r.codigo === "db") console.error("[liquidaciones] generate_settlement falló", error.code, error.message);
+    return r;
+  }
+  const d = data as { id?: string; gastos_pendientes?: number } | null;
+  return d?.id ? { ok: true, id: d.id, gastosPendientes: Number(d.gastos_pendientes ?? 0) } : { ok: false, codigo: "db" };
 }
 
 export type EstadoCuenta = {

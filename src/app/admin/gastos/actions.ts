@@ -7,7 +7,10 @@ import { requireAdmin } from "@/lib/auth";
 import { archivoDeForm, borrarArchivo, subirArchivo } from "@/lib/archivos";
 import { estadoDb, estadoDesdeZod, planoDeForm, type EstadoForm } from "@/lib/crud";
 import { hoyMx } from "@/lib/dates";
+import type { EstadoEnlace } from "@/components/crud/enlace-aprobacion";
+import { mensajeAprobacion } from "@/domain/mensajes";
 import { createClient } from "@/lib/supabase/server";
+import { origenPublico } from "@/lib/url";
 import { gastoCrearSchema, gastoEditarSchema } from "@/lib/validation/operacion";
 
 const idValido = (id: string) => z.guid().safeParse(id).success;
@@ -80,4 +83,25 @@ export async function eliminarGasto(id: string, _previo: EstadoForm, fd: FormDat
   await borrarArchivo(supabase, "comprobantes", actual?.comprobante_path);
   revalidatePath("/admin/gastos");
   redirect("/admin/gastos?ok=eliminado");
+}
+
+/** Genera el enlace de aprobación de un solo uso (7 días) y arma el mensaje para copiar. No envía nada. */
+export async function generarEnlaceAprobacion(id: string, _previo: EstadoEnlace): Promise<EstadoEnlace> {
+  await requireAdmin();
+  if (!idValido(id)) return { ok: false, mensaje: "Gasto no válido." };
+  const supabase = await createClient();
+  const { data: g } = await supabase.from("gastos")
+    .select("concepto, monto, unidades(identificador, propiedades(nombre, propietarios(nombre)))").eq("id", id).maybeSingle();
+  if (!g) return { ok: false, mensaje: "El gasto ya no existe." };
+  const { data: token, error } = await supabase.rpc("request_expense_approval", { p_gasto_id: id, p_dias: 7 });
+  if (error || !token) return { ok: false, mensaje: error?.code === "P0001" ? error.message : "No se pudo generar el enlace." };
+  const u = g.unidades as unknown as { identificador: string; propiedades: { nombre: string; propietarios: { nombre: string } | { nombre: string }[] } | { nombre: string; propietarios: { nombre: string } | { nombre: string }[] }[] };
+  const prop = Array.isArray(u.propiedades) ? u.propiedades[0]! : u.propiedades;
+  const dueno = Array.isArray(prop.propietarios) ? prop.propietarios[0]! : prop.propietarios;
+  const enlace = `${await origenPublico()}/aprobar/${token as string}`;
+  revalidatePath(`/admin/gastos/${id}`);
+  return {
+    ok: true, mensaje: "Enlace generado (vale 7 días y se usa una sola vez). Los enlaces anteriores de este gasto dejaron de servir.",
+    enlace, texto: mensajeAprobacion({ propietario: dueno.nombre, concepto: g.concepto, monto: g.monto, propiedad: prop.nombre, unidad: u.identificador, enlace }),
+  };
 }

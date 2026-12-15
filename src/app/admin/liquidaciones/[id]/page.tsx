@@ -4,7 +4,11 @@ import { BotonEliminar } from "@/components/crud/eliminar";
 import { FormularioCrud } from "@/components/crud/formulario";
 import { Aviso, Encabezado, Flash, Insignia } from "@/components/crud/ui";
 import { capitalizar, formatFecha, formatPeriodo, hoyMx } from "@/lib/dates";
+import { mensajeDeposito } from "@/domain/mensajes";
+import { BotonCopiar } from "../../recordatorios/copiar";
+import { crearEnlaceEstadoCuenta, secretoEnlaces } from "@/lib/enlaces";
 import { cargarEstadoCuenta } from "@/lib/liquidaciones";
+import { origenPublico } from "@/lib/url";
 import { formatMXN } from "@/lib/money";
 import { createClient } from "@/lib/supabase/server";
 import { CATEGORIAS } from "../../gastos/campos";
@@ -28,6 +32,10 @@ export default async function LiquidacionPage({ params, searchParams }: { params
   const pagada = l.estado === "pagada";
   const hoy = hoyMx();
   const neto = Number(l.neto);
+  const secreto = secretoEnlaces();
+  const mensajeDep = pagada && neto > 0 && secreto
+    ? mensajeDeposito({ monto: l.monto_transferido ?? neto, periodo: l.periodo, enlace: `${await origenPublico()}/api/estado-cuenta/${crearEnlaceEstadoCuenta(secreto, l.id)}` })
+    : null;
 
   return (
     <div className="max-w-3xl">
@@ -40,6 +48,11 @@ export default async function LiquidacionPage({ params, searchParams }: { params
         <Insignia tono={pagada ? "verde" : "ambar"}>{pagada ? "Pagada" : "Borrador"}</Insignia>
         {pagada ? <span>el {formatFecha(l.fecha_pago!)}</span> : null}
       </p>
+      {pagada ? (
+        <p className="mb-4 text-sm text-stone-600" data-testid="datos-pago">
+          Transferido: <strong>{l.monto_transferido != null ? formatMXN(l.monto_transferido) : "—"}</strong> · Referencia: <strong>{l.referencia_pago ?? "—"}</strong>
+        </p>
+      ) : null}
 
       {desactualizada ? (
         <Aviso>Hay movimientos nuevos o cambios desde el último cálculo. Recalcula antes de marcarla como pagada.</Aviso>
@@ -68,6 +81,19 @@ export default async function LiquidacionPage({ params, searchParams }: { params
         ) : null}
       </p>
 
+      {pagada && neto > 0 ? (
+        <section className="mt-6 rounded-xl border border-stone-200 bg-white p-4" aria-label="Mensaje al propietario">
+          <h2 className="mb-1 font-semibold">Mensaje al propietario</h2>
+          {mensajeDep ? (
+            <>
+              <textarea readOnly value={mensajeDep} rows={3} data-testid="mensaje-deposito" className="mb-2 w-full rounded-lg border border-stone-300 bg-stone-50 px-3 py-2 text-sm" />
+              <BotonCopiar texto={mensajeDep} />
+              <p className="mt-2 text-xs text-stone-500">El enlace al PDF abre sin iniciar sesión y vence en 30 días. La app no lo envía: cópialo y mándalo tú (en la Fase 4 se encola para WhatsApp).</p>
+            </>
+          ) : <Aviso>Para generar el enlace firmado al PDF define LINK_SIGNING_SECRET (mínimo 16 caracteres) en Railway.</Aviso>}
+        </section>
+      ) : null}
+
       <Detalle titulo={`Rentas cobradas (${pagos.length})`} vacio="Sin cobros en este corte.">
         {pagos.map((p) => (
           <li key={p.pago_id} className="flex justify-between gap-3 px-4 py-2.5 text-sm">
@@ -93,10 +119,16 @@ export default async function LiquidacionPage({ params, searchParams }: { params
             <h2 className="mb-1 font-semibold">{neto > 0 ? "Marcar como pagada" : "Cerrar liquidación"}</h2>
             <p className="mb-3 text-sm text-stone-600">
               Congela los cobros y gastos incluidos: ya no se podrán editar ni borrar.
-              {neto > 0 ? " Registra la fecha en que dispersaste el pago." : " No hay pago; se registra la fecha de cierre."}
+              {neto > 0 ? " Registra la fecha, el monto transferido y la referencia de la transferencia." : " No hay pago; se registra la fecha de cierre."}
             </p>
-            <FormularioCrud campos={[{ nombre: "fecha_pago", etiqueta: neto > 0 ? "Fecha de pago" : "Fecha de cierre", tipo: "date", requerido: true, max: hoy }]}
-              valores={{ fecha_pago: hoy }} accion={marcarPagada.bind(null, id)} guardar={neto > 0 ? "Marcar como pagada" : "Cerrar liquidación"}
+            <FormularioCrud campos={[
+              { nombre: "fecha_pago", etiqueta: neto > 0 ? "Fecha de pago" : "Fecha de cierre", tipo: "date", requerido: true, max: hoy },
+              ...(neto > 0 ? [
+                { nombre: "monto_transferido", etiqueta: "Monto transferido (MXN)", tipo: "number" as const, requerido: true, paso: "0.01", min: "0", inputMode: "decimal" as const, ayuda: "Debe coincidir con el neto." },
+                { nombre: "referencia_pago", etiqueta: "Referencia (clave de rastreo o folio)", tipo: "text" as const, requerido: true },
+              ] : []),
+            ]}
+              valores={{ fecha_pago: hoy, monto_transferido: neto > 0 ? String(neto) : "" }} accion={marcarPagada.bind(null, id)} guardar={neto > 0 ? "Marcar como pagada" : "Cerrar liquidación"}
               cancelarHref={`/admin/liquidaciones?mes=${l.periodo.slice(0, 7)}`} />
           </section>
           <div className="mt-8 border-t border-stone-200 pt-6">

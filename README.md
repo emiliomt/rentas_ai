@@ -67,6 +67,7 @@ Sin Docker puedes probar la base con un Postgres desechable (simula roles/auth/s
 | `CRON_SECRET` | cadena aleatoria de ≥ 16 caracteres | crons (sin ella quedan deshabilitados, HTTP 503) |
 | `PAYMENT_PROVIDER` | `mock` (por defecto; es el único implementado) | opcional |
 | `PAYMENT_WEBHOOK_SECRET` | cadena aleatoria de ≥ 16 caracteres. **Secreta** | recibir depósitos en `/api/webhooks/pagos` (sin ella el webhook responde 503) |
+| `LINK_SIGNING_SECRET` | cadena aleatoria de ≥ 16 caracteres. **Secreta**, solo servidor | firmar el enlace al estado de cuenta (PDF) que va en el mensaje de depósito; sin ella no se genera el enlace |
 | `APP_URL` | URL pública de la app | solo en el servicio de Railway Cron (`cron-llamar.mjs`) |
 
 Si falta o es inválida alguna obligatoria, **todas** las páginas muestran «Falta configurar la aplicación» (HTTP 503) con lo que falta, y el motivo queda en los logs.
@@ -88,6 +89,7 @@ Las llaves nuevas (`sb_…`) y las clásicas (JWT) funcionan por igual.
 20260101000012_campos_inquilino_y_cargo.sql  datos de evaluación del inquilino; cargos.recordatorios_enviados
 20260101000013_operaciones_rpc.sql      funciones (RPC) que hacen TODA la escritura de dinero/estados; se revoca el DML directo
 20260101000014_rieles_de_cobro.sql      CLABE por contrato, webhook de pagos (conciliación en SQL), comprobantes por verificar, pagos pendientes
+20260101000015_liquidacion_y_aprobaciones.sql  generate_settlement() en SQL, pago con monto/referencia, aprobación de gastos por enlace de un solo uso
 ```
 
 **Regla de oro:** pagos, cargos, gastos, incidencias, liquidaciones y recordatorios **solo se modifican con funciones** (`register_payment`, `generate_charges`, `register_expense`, `create_incident`, …). Nadie (ni `authenticated` ni `service_role`) puede hacer `insert/update/delete` directo. La app y n8n las llaman igual (RPC), y cada llamada deja una fila en `action_log` (quién, qué, minutos, payload). Si necesitas corregir datos a mano en el SQL Editor, usa esas funciones.
@@ -198,6 +200,14 @@ Los textos son cordiales (sin amenazas ni recargos), usan el **saldo** (no el mo
 
 **Configuración** (`/admin/configuracion`): días de gracia (0–60), aviso previo (0–30), comisión por defecto y datos de pago. Al cambiar los días de gracia se recalculan los estados de inmediato.
 
+## Liquidación del día 20 y aprobación de gastos (Fase 3)
+- **`generate_settlement(propietario, periodo)`** (Postgres, `SECURITY DEFINER`): calcula y guarda el borrador (idempotente: el mismo periodo se recalcula, no se duplica). Lo usan la app, el cron diario y n8n (el rol `agent` puede ejecutarlo; devuelve JSON con totales y cuántos gastos quedaron **pendientes de aprobación**). Reemplaza al temporal `save_settlement_draft`. Errores curados: periodo ≠ día 1 o futuro, propietario inexistente, ya pagada, «Cierra primero la liquidación pendiente de AAAA-MM», sin movimientos.
+- **Día de liquidación** (`configuracion.dia_liquidacion`, 20 por defecto): el cron diario deja listos los **borradores del mes anterior** de todos los propietarios (no paga ni envía nada). El administrador los revisa y marca el pago.
+- **Marcar pagada** registra **fecha, monto transferido y referencia** (clave de rastreo/folio). El monto debe coincidir con el neto (un neto ≤ 0 no se dispersa: se arrastra) y la referencia es obligatoria si hay depósito. Las liquidaciones pagadas antes de la Fase 3 muestran «—».
+- **Mensaje al propietario**: en una liquidación pagada, la pantalla arma *«Te depositamos $X de [periodo]. Tu estado de cuenta: [enlace]»* para **copiar** (no se envía; en la Fase 4 se encolará en `outbound_messages`). El enlace es un token firmado (HMAC con `LINK_SIGNING_SECRET`, vence a los 30 días, solo liquidaciones pagadas) en `/api/estado-cuenta/<token>`; abre el PDF sin iniciar sesión.
+- **Aprobación de gastos** (`configuracion.umbral_aprobacion_gasto`, MXN 2,000 por defecto): un gasto que se cobra al propietario y **supera** el umbral queda en `pendiente_aprobacion_propietario` y **no entra a la liquidación** hasta que se apruebe (cambiar el monto de uno aprobado lo vuelve a pendiente). El administrador genera un enlace (`request_expense_approval`, vale 7 días; uno vigente por gasto) y copia el mensaje. El propietario abre `/aprobar/<token>` **sin iniciar sesión** y aprueba o rechaza (solo con un POST, un GET no decide). El token es aleatorio (244 bits), **se guarda solo su hash**, se usa **una vez**, vence y nunca aparece en `action_log`. Rechazar deja el gasto como no cobrable. La decisión (`expense_approved` / `expense_rejected`, actor `owner:<id>`) queda en `action_log`. Solo la app en el servidor (service role) consulta/decide enlaces: `agent` y las sesiones de usuario no.
+- *Incidencias* no tienen monto en el modelo actual, por eso la aprobación se aplica a **Gastos**.
+
 ## Qué hace cada pantalla
 **Admin**
 - **Resumen:** rentas del mes esperadas vs cobradas, morosos con días de atraso, contratos que vencen en 60 días (y los ya vencidos aún «activos»), unidades vacías e incidencias abiertas.
@@ -239,9 +249,9 @@ neto = rentas cobradas − comisión − gastos atribuibles + saldo anterior
 ```bash
 npm test               # unitarias (Vitest): cálculo de liquidaciones, generación de cargos, recordatorios, validaciones, acceso, PDF…
 npm run typecheck
-npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql), rieles de cobro (rieles.sql); aplica migraciones Y el paquete único
+npm run test:db        # SQL contra Postgres 16 desechable (sin Docker): RLS (rls.sql), funciones/action_log/rol agent (funciones.sql), rieles de cobro (rieles.sql); liquidación y aprobaciones (en funciones.sql); aplica migraciones Y el paquete único
 ```
-**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-rieles.cjs` (arráncala con `PAYMENT_WEBHOOK_SECRET=secreto-webhook-0123456789abcdef`), `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
+**Pruebas de humo** (Playwright + un Supabase **simulado** en `scripts/smoke/`, con RLS emulada para propietarios): `e2e.cjs` (login y roles), `e2e-crud.cjs`, `e2e-ops.cjs`, `e2e-liquidaciones.cjs` (lee el PDF con `pdftotext`), `e2e-portal.cjs`, `e2e-aprobaciones.cjs` (arráncala también con `LINK_SIGNING_SECRET`), `e2e-rieles.cjs` (arráncala con `PAYMENT_WEBHOOK_SECRET=secreto-webhook-0123456789abcdef`), `e2e-cron.cjs` y `e2e-esquema.cjs` (base desactualizada: arranca el simulador con `MOCK_SIN_MIGRACION_9=1`).
 Para correrlas: `npm run build`, levantar `node scripts/smoke/mock-supabase.mjs` (reiníciala entre suites) y `next start -p 3111` con `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY` de relleno y `CRON_SECRET=secreto-de-prueba-0123456789abcdef`; luego `node scripts/smoke/<suite>.cjs <carpeta-de-capturas>`.
 Son un simulador: **no** ejercen RLS ni Postgres reales (eso lo cubre `test:db`) ni sustituyen probar contra Supabase de verdad.
 

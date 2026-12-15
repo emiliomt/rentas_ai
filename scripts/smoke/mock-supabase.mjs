@@ -2,7 +2,7 @@
 // Imita lo que usa la app: filtros eq/ilike, embeds (to-one / to-many / count), FK y únicos básicos,
 // Prefer: return=representation, Accept: object+json, HEAD count, storage upload/remove/sign y admin de Auth.
 import http from "node:http";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 export const MARIA = "a1000000-0000-4000-8000-0000000000a1";
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -19,8 +19,8 @@ const db = {
     { id: "u-admin", rol: "admin", propietario_id: null, nombre: "Operador" },
     { id: "u-maria", rol: "propietario", propietario_id: MARIA, nombre: "María Garza" },
   ],
-  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [], recordatorios_log: [], pagos_pendientes: [], eventos_pago: [],
-  configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3, dias_aviso_previo: 3, datos_pago: null }],
+  propietarios: [], propiedades: [], unidades: [], inquilinos: [], contratos: [], cargos: [], pagos: [], gastos: [], incidencias: [], liquidaciones: [], recordatorios_log: [], pagos_pendientes: [], eventos_pago: [], aprobaciones_gasto: [],
+  configuracion: [{ id: 1, comision_default_pct: 5, dias_gracia: 3, dias_aviso_previo: 3, datos_pago: null, umbral_aprobacion_gasto: 2000, dia_liquidacion: 20 }],
 };
 const storage = new Set();
 
@@ -95,7 +95,7 @@ const VISTAS = {
   v_gastos_liquidables: () => db.gastos.map((g) => {
     const { u, pr } = dueno(g.unidad_id);
     return { gasto_id: g.id, fecha: g.fecha, concepto: g.concepto, categoria: g.categoria, monto: g.monto, proveedor: g.proveedor ?? null, comprobante_path: g.comprobante_path ?? null,
-      cobrar_a_propietario: g.cobrar_a_propietario, liquidacion_id: g.liquidacion_id ?? null, propietario_id: pr?.propietario_id, propiedad: pr?.nombre, unidad: u?.identificador, unidad_id: u?.id };
+      cobrar_a_propietario: g.cobrar_a_propietario, liquidacion_id: g.liquidacion_id ?? null, propietario_id: pr?.propietario_id, propiedad: pr?.nombre, unidad: u?.identificador, unidad_id: u?.id, aprobacion: g.aprobacion ?? "no_requerida" };
   }),
 };
 VISTAS.portal_contratos = () => db.contratos.map((c) => ({
@@ -127,21 +127,24 @@ const puedeLeerArchivo = (propId, bucket, ruta) => { // política de Storage de 
   const [unidad, tipo] = ruta.split("/");
   return unidadesDe(propId).includes(unidad) && (bucket === "incidencias" || (bucket === "comprobantes" && tipo === "gastos"));
 };
-const sumaMov = (vista, propId, fin, soloCobrable) => VISTAS[vista]().filter((r) => r.propietario_id === propId && r.fecha < fin && !r.liquidacion_id && (!soloCobrable || r.cobrar_a_propietario)).reduce((s, r) => s + Number(r.monto), 0);
+const sumaMov = (vista, propId, fin, soloCobrable) => VISTAS[vista]().filter((r) => r.propietario_id === propId && r.fecha < fin && !r.liquidacion_id && (!soloCobrable || (r.cobrar_a_propietario && (r.aprobacion ?? "no_requerida") !== "pendiente_aprobacion_propietario" && r.aprobacion !== "rechazado"))).reduce((s, r) => s + Number(r.monto), 0);
 const sumarMes = (iso) => { const [y, m] = iso.split("-").map(Number); return `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, "0")}-01`; };
-function marcarPagada({ p_id, p_fecha }, usuario) { // imita public.marcar_liquidacion_pagada
+function marcarPagada({ p_id, p_fecha, p_monto_transferido, p_referencia }, usuario) { // imita public.marcar_liquidacion_pagada
   const l = db.liquidaciones.find((x) => x.id === p_id);
   if (!l) return err("23514", "La liquidación no existe");
   if (l.estado === "pagada") return err("23514", "La liquidación ya está pagada");
   if (!p_fecha || p_fecha > hoyMx()) return err("23514", "La fecha de pago de la liquidación no puede ser futura");
+  const debe = Math.max(Number(l.neto), 0); const monto = p_monto_transferido ?? debe; const ref = (p_referencia ?? "").trim() || null;
+  if (monto !== debe) return err("23514", `El monto transferido (${monto}) no coincide con el neto de la liquidación (${debe})`);
+  if (debe > 0 && !ref) return err("23514", "Indica la referencia de la transferencia (clave de rastreo o folio)");
   const previo = db.liquidaciones.filter((x) => x.propietario_id === l.propietario_id && x.estado === "borrador" && x.periodo < l.periodo).sort((a, b) => a.periodo.localeCompare(b.periodo))[0];
   if (previo) return err("23514", `Cierra primero la liquidación pendiente de ${previo.periodo.slice(0, 7)}`);
   const fin = sumarMes(l.periodo);
   if (Math.abs(sumaMov("v_pagos_liquidables", l.propietario_id, fin) - Number(l.rentas_cobradas)) > 1e-9 || Math.abs(sumaMov("v_gastos_liquidables", l.propietario_id, fin, true) - Number(l.gastos)) > 1e-9)
     return err("23514", "La liquidación está desactualizada (hay movimientos nuevos o modificados): recalcúlala antes de marcarla pagada");
   VISTAS.v_pagos_liquidables().filter((r) => r.propietario_id === l.propietario_id && r.fecha < fin && !r.liquidacion_id).forEach((r) => (db.pagos.find((x) => x.id === r.pago_id).liquidacion_id = l.id));
-  VISTAS.v_gastos_liquidables().filter((r) => r.propietario_id === l.propietario_id && r.fecha < fin && !r.liquidacion_id && r.cobrar_a_propietario).forEach((r) => (db.gastos.find((x) => x.id === r.gasto_id).liquidacion_id = l.id));
-  Object.assign(l, { estado: "pagada", fecha_pago: p_fecha, pagada_por: usuario });
+  VISTAS.v_gastos_liquidables().filter((r) => r.propietario_id === l.propietario_id && r.fecha < fin && !r.liquidacion_id && r.cobrar_a_propietario && ["no_requerida", "aprobado"].includes(r.aprobacion)).forEach((r) => (db.gastos.find((x) => x.id === r.gasto_id).liquidacion_id = l.id));
+  Object.assign(l, { estado: "pagada", fecha_pago: p_fecha, pagada_por: usuario, monto_transferido: monto, referencia_pago: ref });
   return null;
 }
 const err = (code, message) => ({ code, message, details: null, hint: null });
@@ -201,12 +204,13 @@ function hayHijos(tabla, fila) {
 // ---------- Funciones de Postgres (Fase 1): equivalentes SIMULADOS de supabase/migrations/…013 ----------
 // La fuente de verdad es el SQL (probado en supabase/tests/funciones.sql). Estas copias solo permiten ejercitar la UI.
 db.action_log = [];
-const PROTEGIDAS = new Set(["pagos", "cargos", "gastos", "incidencias", "liquidaciones", "recordatorios_log", "action_log", "pagos_pendientes", "eventos_pago"]);
+const PROTEGIDAS = new Set(["pagos", "cargos", "gastos", "incidencias", "liquidaciones", "recordatorios_log", "action_log", "pagos_pendientes", "eventos_pago", "aprobaciones_gasto"]);
 const MINUTOS = { charges_generated: 5, charge_created: 0, charge_updated: 2, charge_deleted: 1, charge_states_updated: 0, payment_registered: 3, payment_deleted: 2,
   expense_registered: 4, expense_updated: 2, expense_deleted: 1, incident_created: 5, incident_updated: 2, incident_deleted: 1,
   clabe_assigned: 2, payment_unmatched: 0, payment_proof_submitted: 2, payment_proof_confirmed: 2, payment_proof_rejected: 1, pending_payment_assigned: 2, pending_payment_discarded: 1,
-  settlement_generated: 10, settlement_draft_deleted: 1, settlement_paid: 6, reminder_marked_sent: 1, reminder_unmarked: 0 };
-const SOLO_SISTEMA_PUEDE = new Set(["generate_charges", "create_incident", "actualizar_estados_cargos", "assign_clabe", "mark_charge_paid", "receive_payment_webhook"]);
+  expense_approval_requested: 2, expense_approved: 1, expense_rejected: 1, settlement_generated: 10, settlement_draft_deleted: 1, settlement_paid: 6, reminder_marked_sent: 1, reminder_unmarked: 0 };
+const SOLO_SISTEMA_PUEDE = new Set(["generate_charges", "create_incident", "actualizar_estados_cargos", "assign_clabe", "mark_charge_paid", "receive_payment_webhook", "generate_settlement", "get_expense_approval", "decide_expense_approval"]);
+const SOLO_SERVICE = new Set(["get_expense_approval", "decide_expense_approval"]); // solo service_role (la app en el servidor)
 const P0 = (m) => err("P0001", m);
 const CV = (m) => err("23514", m);
 const sumarDiasIso = (iso, n) => new Date(Date.parse(iso) + n * 86400000).toISOString().slice(0, 10);
@@ -214,7 +218,7 @@ const sumarDiasIso = (iso, n) => new Date(Date.parse(iso) + n * 86400000).toISOS
 /** Quién llama: persona admin (JWT), sistema (llave de servicio) o preparación de pruebas (sin Authorization). null = sin permiso. */
 function actorDe(req, nombre, etiqueta) {
   const e = userOf(req);
-  if (e) { const pf = db.profiles.find((x) => x.id === e[1].id); return pf?.rol === "admin" ? { tipo: "human", id: pf.id } : null; }
+  if (e) { if (SOLO_SERVICE.has(nombre)) return null; const pf = db.profiles.find((x) => x.id === e[1].id); return pf?.rol === "admin" ? { tipo: "human", id: pf.id } : null; }
   if (req.headers.authorization) return SOLO_SISTEMA_PUEDE.has(nombre) ? { tipo: "agent", id: `system:${etiqueta || "app"}` } : null;
   return { tipo: "human", id: "db:postgres" };
 }
@@ -287,7 +291,8 @@ const RPC = {
     if (!(q.p_monto > 0)) return { error: P0("El monto debe ser mayor a 0") };
     if (!q.p_fecha || q.p_fecha > hoyMx()) return { error: P0("La fecha del gasto no puede ser futura") };
     const fila = { id: randomUUID(), created_at: new Date().toISOString(), unidad_id: q.p_unidad_id, concepto: q.p_concepto.trim(), categoria: q.p_categoria, monto: q.p_monto, fecha: q.p_fecha,
-      proveedor: q.p_proveedor?.trim() || null, cobrar_a_propietario: q.p_cobrar ?? true, comprobante_path: q.p_comprobante_path ?? null, registrado_por: actorUuid(a) };
+      proveedor: q.p_proveedor?.trim() || null, cobrar_a_propietario: q.p_cobrar ?? true, comprobante_path: q.p_comprobante_path ?? null, registrado_por: actorUuid(a),
+      aprobacion: (q.p_cobrar ?? true) && q.p_monto > db.configuracion[0].umbral_aprobacion_gasto ? "pendiente_aprobacion_propietario" : "no_requerida" };
     db.gastos.push(fila);
     logAccion(a, "expense_registered", q.p_unidad_id, null, { gasto_id: fila.id, monto: q.p_monto, categoria: q.p_categoria, cobrar_a_propietario: fila.cobrar_a_propietario, con_comprobante: fila.comprobante_path != null }, q);
     return { data: fila.id };
@@ -299,6 +304,11 @@ const RPC = {
     if (!q.p_fecha || q.p_fecha > hoyMx()) return { error: P0("La fecha del gasto no puede ser futura") };
     if (g.liquidacion_id) return { error: CV("El registro pertenece a una liquidación pagada y no se puede modificar ni eliminar") };
     const antes = g.monto;
+    const cobra = q.p_cobrar ?? true; const req = cobra && q.p_monto > db.configuracion[0].umbral_aprobacion_gasto;
+    const aprob = !req ? "no_requerida" : g.aprobacion === "aprobado" && g.monto === q.p_monto && g.cobrar_a_propietario ? "aprobado" : "pendiente_aprobacion_propietario";
+    if (aprob !== (g.aprobacion ?? "no_requerida") || g.monto !== q.p_monto) db.aprobaciones_gasto.filter((t) => t.gasto_id === g.id && !t.usada_en).forEach((t) => Object.assign(t, { usada_en: new Date().toISOString(), decision: "reemplazado" }));
+    if (aprob !== (g.aprobacion ?? "no_requerida")) Object.assign(g, { aprobacion_por: null, aprobacion_en: null, aprobacion_nota: null });
+    g.aprobacion = aprob;
     Object.assign(g, { concepto: q.p_concepto.trim(), categoria: q.p_categoria, monto: q.p_monto, fecha: q.p_fecha, proveedor: q.p_proveedor?.trim() || null,
       cobrar_a_propietario: q.p_cobrar ?? true, comprobante_path: q.p_comprobante_path ?? g.comprobante_path });
     logAccion(a, "expense_updated", g.unidad_id, null, { gasto_id: g.id, monto_antes: antes, monto_despues: q.p_monto }, q);
@@ -338,17 +348,61 @@ const RPC = {
     logAccion(a, "incident_deleted", i.unidad_id, null, { incidencia_id: i.id }, q);
     return { data: null };
   },
-  save_settlement_draft(q, a) {
+  generate_settlement(q, a) { // imita public.generate_settlement
     if (!q.p_periodo || q.p_periodo.slice(8, 10) !== "01") return { error: P0("El periodo debe ser el primer día del mes") };
-    if (!db.propietarios.some((p) => p.id === q.p_propietario_id)) return { error: P0("El propietario no existe") };
-    const campos = { rentas_cobradas: q.p_rentas_cobradas, comision_pct: q.p_comision_pct, comision: q.p_comision, gastos: q.p_gastos, saldo_anterior: q.p_saldo_anterior ?? 0, neto: q.p_neto };
-    const e = reglasEspeciales("liquidaciones", { ...campos, estado: "borrador" }, true); if (e) return { error: e };
-    let l = db.liquidaciones.find((x) => x.propietario_id === q.p_propietario_id && x.periodo === q.p_periodo);
-    if (l?.estado === "pagada") return { error: CV("La liquidación de ese periodo ya está pagada y no se puede modificar") };
+    if (q.p_periodo > hoyMx().slice(0, 8) + "01") return { error: P0("No se liquidan meses futuros") };
+    const o = db.propietarios.find((p) => p.id === q.p_propietario_id); if (!o) return { error: P0("El propietario no existe") };
+    let l = db.liquidaciones.find((x) => x.propietario_id === o.id && x.periodo === q.p_periodo);
+    if (l?.estado === "pagada") return { error: P0("La liquidación de ese periodo ya está pagada") };
+    const abierto = db.liquidaciones.filter((x) => x.propietario_id === o.id && x.estado === "borrador" && x.periodo < q.p_periodo).sort((x, y) => x.periodo.localeCompare(y.periodo))[0];
+    if (abierto) return { error: P0(`Cierra primero la liquidación pendiente de ${abierto.periodo.slice(0, 7)}`) };
+    const fin = sumarMes(q.p_periodo);
+    const rentas = sumaMov("v_pagos_liquidables", o.id, fin);
+    const gastos = sumaMov("v_gastos_liquidables", o.id, fin, true);
+    const pend = VISTAS.v_gastos_liquidables().filter((r) => r.propietario_id === o.id && r.fecha < fin && !r.liquidacion_id && r.cobrar_a_propietario && r.aprobacion === "pendiente_aprobacion_propietario");
+    const prev = db.liquidaciones.filter((x) => x.propietario_id === o.id && x.periodo < q.p_periodo).sort((x, y) => y.periodo.localeCompare(x.periodo))[0];
+    const saldo = Math.min(Number(prev?.neto ?? 0), 0);
+    const comision = Math.round(rentas * Number(o.comision_pct) ) / 100;
+    const neto = Math.round((rentas - comision - gastos + saldo) * 100) / 100;
+    if (!l && rentas === 0 && gastos === 0 && saldo === 0) return { error: P0("No hay movimientos que liquidar en este periodo") };
+    const campos = { rentas_cobradas: rentas, comision_pct: Number(o.comision_pct), comision, gastos, saldo_anterior: saldo, neto };
+    const nueva = !l;
     if (l) Object.assign(l, campos);
-    else { l = { id: randomUUID(), created_at: new Date().toISOString(), propietario_id: q.p_propietario_id, periodo: q.p_periodo, ...campos, estado: "borrador", fecha_pago: null }; db.liquidaciones.push(l); }
-    logAccion(a, "settlement_generated", null, null, { liquidacion_id: l.id, propietario_id: l.propietario_id, periodo: l.periodo, rentas_cobradas: campos.rentas_cobradas, comision: campos.comision, gastos: campos.gastos, neto: campos.neto }, q);
-    return { data: l.id };
+    else { l = { id: randomUUID(), created_at: new Date().toISOString(), propietario_id: o.id, periodo: q.p_periodo, ...campos, estado: "borrador", fecha_pago: null, monto_transferido: null, referencia_pago: null }; db.liquidaciones.push(l); }
+    logAccion(a, "settlement_generated", null, null, { liquidacion_id: l.id, propietario_id: o.id, periodo: l.periodo, neto, gastos_pendientes_aprobacion: pend.length, creada: nueva }, q);
+    return { data: { id: l.id, creada: nueva, ...campos, gastos_pendientes: pend.length, gastos_pendientes_monto: pend.reduce((s2, r) => s2 + Number(r.monto), 0) } };
+  },
+  request_expense_approval(q, a) {
+    const g = db.gastos.find((x) => x.id === q.p_gasto_id); if (!g) return { error: P0("El gasto no existe") };
+    if (g.aprobacion !== "pendiente_aprobacion_propietario") return { error: P0("Este gasto no está pendiente de aprobación") };
+    db.aprobaciones_gasto.filter((t) => t.gasto_id === g.id && !t.usada_en).forEach((t) => Object.assign(t, { usada_en: new Date().toISOString(), decision: "reemplazado" }));
+    const token = (randomUUID() + randomUUID()).replace(/-/g, "");
+    db.aprobaciones_gasto.push({ id: randomUUID(), gasto_id: g.id, token_hash: createHash("sha256").update(token).digest("hex"), expira_en: new Date(Date.now() + (q.p_dias ?? 7) * 86400000).toISOString(), usada_en: null, decision: null });
+    logAccion(a, "expense_approval_requested", g.unidad_id, null, { gasto_id: g.id, monto: g.monto, vigencia_dias: q.p_dias ?? 7 }, q);
+    return { data: token };
+  },
+  get_expense_approval(q) {
+    const t = /^[0-9a-f]{64}$/.test(q.p_token ?? "") && db.aprobaciones_gasto.find((x) => x.token_hash === createHash("sha256").update(q.p_token).digest("hex"));
+    if (!t) return { data: { estado: "invalida" } };
+    const g = db.gastos.find((x) => x.id === t.gasto_id); const { u, pr } = dueno(g.unidad_id); const po = db.propietarios.find((p) => p.id === pr.propietario_id);
+    return { data: { estado: t.usada_en ? "usada" : Date.parse(t.expira_en) < Date.now() ? "expirada" : "valida", decision: t.decision, expira_en: t.expira_en,
+      gasto: { concepto: g.concepto, monto: g.monto, fecha: g.fecha, categoria: g.categoria, proveedor: g.proveedor ?? null, propiedad: pr.nombre, unidad: u.identificador, propietario: po.nombre } } };
+  },
+  decide_expense_approval(q) {
+    if (!["aprobar", "rechazar"].includes(q.p_decision)) return { error: P0("Decisión no válida") };
+    const t = /^[0-9a-f]{64}$/.test(q.p_token ?? "") && db.aprobaciones_gasto.find((x) => x.token_hash === createHash("sha256").update(q.p_token).digest("hex"));
+    if (!t) return { error: P0("El enlace no es válido") };
+    if (t.usada_en) return { error: P0("Este enlace ya se usó") };
+    if (Date.parse(t.expira_en) < Date.now()) return { error: P0("El enlace venció: pide uno nuevo a tu administrador") };
+    const g = db.gastos.find((x) => x.id === t.gasto_id);
+    if (g.aprobacion !== "pendiente_aprobacion_propietario") return { error: P0("Este gasto ya no está pendiente de aprobación") };
+    const { pr } = dueno(g.unidad_id); const quien = `owner:${pr.propietario_id}`; const ap = q.p_decision === "aprobar";
+    Object.assign(g, { aprobacion: ap ? "aprobado" : "rechazado", aprobacion_por: quien, aprobacion_en: new Date().toISOString(), aprobacion_nota: (q.p_nota ?? "").trim().slice(0, 500) || null });
+    if (!ap) g.cobrar_a_propietario = false;
+    Object.assign(t, { usada_en: new Date().toISOString(), decision: ap ? "aprobado" : "rechazado" });
+    logAccion({ tipo: "human", id: quien }, ap ? "expense_approved" : "expense_rejected", g.unidad_id, null, { gasto_id: g.id, monto: g.monto, canal: "enlace" }, {});
+    db.action_log.at(-1).approved_by = quien;
+    return { data: ap ? "aprobado" : "rechazado" };
   },
   delete_settlement_draft(q, a) {
     const l = db.liquidaciones.find((x) => x.id === q.p_liquidacion_id); if (!l) return { error: P0("La liquidación no existe") };
@@ -532,7 +586,7 @@ function rest(req, res, url, raw) {
       if (!a) return send(res, 403, err("42501", "No autorizado"));
       const e = marcarPagada(args, actorUuid(a) ?? a.id); if (e) return send(res, 400, e);
       const l = db.liquidaciones.find((x) => x.id === args.p_id);
-      logAccion(a, "settlement_paid", null, null, { liquidacion_id: l.id, propietario_id: l.propietario_id, periodo: l.periodo, neto: l.neto, fecha_pago: args.p_fecha }, {});
+      logAccion(a, "settlement_paid", null, null, { liquidacion_id: l.id, propietario_id: l.propietario_id, periodo: l.periodo, neto: l.neto, fecha_pago: args.p_fecha, monto_transferido: l.monto_transferido, referencia: l.referencia_pago }, {});
       return send(res, 200, null);
     }
     if (!RPC[nombre]) return send(res, 404, err("PGRST202", `Could not find the function public.${nombre} in the schema cache`));

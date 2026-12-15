@@ -8,7 +8,7 @@ import { estadoDb, estadoDesdeZod, planoDeForm, type EstadoForm } from "@/lib/cr
 import { hoyMx } from "@/lib/dates";
 import { generarBorrador, periodoValido } from "@/lib/liquidaciones";
 import { createClient } from "@/lib/supabase/server";
-import { fechaIso } from "@/lib/validation/comunes";
+import { dineroOpcional, fechaIso, textoOpcional } from "@/lib/validation/comunes";
 
 const idValido = (id: string) => z.guid().safeParse(id).success;
 
@@ -36,9 +36,9 @@ export async function recalcularLiquidacion(id: string): Promise<void> {
   redirect(`/admin/liquidaciones/${id}?${r.ok ? "ok=recalculada" : `err=${r.codigo}${r.codigo === "orden" ? `&p=${r.periodoPendiente}` : ""}`}`);
 }
 
-const cierreSchema = z.object({ fecha_pago: fechaIso });
+const cierreSchema = z.object({ fecha_pago: fechaIso, monto_transferido: dineroOpcional(), referencia_pago: textoOpcional(120) });
 
-/** Marca pagada de forma atómica en la base (verifica vigencia, estampa pagos y gastos). */
+/** Marca pagada de forma atómica en la base: registra fecha, monto transferido y referencia; verifica vigencia y estampa pagos y gastos. */
 export async function marcarPagada(id: string, _previo: EstadoForm, fd: FormData): Promise<EstadoForm> {
   await requireAdmin();
   if (!idValido(id)) return { ok: false, mensaje: "Liquidación no válida." };
@@ -48,7 +48,9 @@ export async function marcarPagada(id: string, _previo: EstadoForm, fd: FormData
     return { ok: false, mensaje: "Revisa los campos marcados.", errores: { fecha_pago: "La fecha no puede ser futura" }, valores: planoDeForm(fd) };
   }
   const supabase = await createClient();
-  const { error } = await supabase.rpc("marcar_liquidacion_pagada", { p_id: id, p_fecha: parsed.data.fecha_pago });
+  const { error } = await supabase.rpc("marcar_liquidacion_pagada", {
+    p_id: id, p_fecha: parsed.data.fecha_pago, p_monto_transferido: parsed.data.monto_transferido, p_referencia: parsed.data.referencia_pago,
+  });
   if (error) return estadoDb(error, fd);
   revalidatePath("/admin/liquidaciones");
   revalidatePath(`/admin/liquidaciones/${id}`);

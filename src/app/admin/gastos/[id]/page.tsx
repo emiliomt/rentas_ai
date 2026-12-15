@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { z } from "zod";
 import { BotonEliminar } from "@/components/crud/eliminar";
 import { FormularioCrud } from "@/components/crud/formulario";
+import { GenerarEnlaceAprobacion } from "@/components/crud/enlace-aprobacion";
 import { Aviso, Encabezado } from "@/components/crud/ui";
 import { urlFirmada } from "@/lib/archivos";
 import { valoresDeFila } from "@/lib/crud";
@@ -9,7 +10,7 @@ import { formatFecha, hoyMx } from "@/lib/dates";
 import { formatMXN } from "@/lib/money";
 import { cargarUnidades } from "@/lib/opciones";
 import { createClient } from "@/lib/supabase/server";
-import { actualizarGasto, eliminarGasto } from "../actions";
+import { actualizarGasto, eliminarGasto, generarEnlaceAprobacion } from "../actions";
 import { camposGasto, CLAVES_GASTO } from "../campos";
 
 export const metadata = { title: "Gasto" };
@@ -31,6 +32,17 @@ export default async function EditarGasto({ params }: { params: Promise<{ id: st
           <span className="text-stone-500"> (enlace temporal; subir otro lo reemplaza)</span>
         </p>
       ) : <Aviso>Este gasto no tiene comprobante. Puedes adjuntarlo abajo.</Aviso>}
+      {g.aprobacion === "pendiente_aprobacion_propietario" ? (
+        <section className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4" aria-label="Aprobación del propietario">
+          <h2 className="mb-1 font-semibold text-amber-900">Pendiente de aprobación del propietario</h2>
+          <p className="mb-3 text-sm text-amber-900">El monto supera el umbral configurado, así que no se le cobra hasta que lo apruebe. Genera un enlace de un solo uso para que decida sin iniciar sesión.</p>
+          <GenerarEnlaceAprobacion accion={generarEnlaceAprobacion.bind(null, id)} etiqueta="Generar enlace de aprobación" />
+        </section>
+      ) : g.aprobacion === "aprobado" ? (
+        <Aviso tono="azul">Aprobado por el propietario{g.aprobacion_en ? ` el ${formatFecha(String(g.aprobacion_en).slice(0, 10))}` : ""}{g.aprobacion_nota ? `: “${g.aprobacion_nota}”` : ""}.</Aviso>
+      ) : g.aprobacion === "rechazado" ? (
+        <Aviso>Rechazado por el propietario{g.aprobacion_nota ? `: “${g.aprobacion_nota}”` : ""}. No se le cobra; lo absorbe Anzu.</Aviso>
+      ) : null}
       {g.liquidacion_id ? (
         <>
           <Aviso tono="azul">Este gasto ya fue incluido en una liquidación pagada, por lo que no se puede modificar ni eliminar.</Aviso>

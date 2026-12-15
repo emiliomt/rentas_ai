@@ -87,6 +87,19 @@ const sinNativa = (page) => page.evaluate(() => document.querySelectorAll("form"
   const diaUno = hoy === m0;
   ok(diaUno ? "día 1: el diario genera los cargos del mes" : "día ≠ 1 con el mes ya con cargos: no genera de más", diaUno ? d.json.generacion?.motivo === "dia-1" : d.json.generacion === null, JSON.stringify(d.json.generacion));
 
+  // ---------- día de liquidación: borradores del mes anterior ----------
+  ok("fuera del día de liquidación el diario no genera liquidaciones", d.json.liquidaciones === null || Number(hoy.slice(8)) === 20, JSON.stringify(d.json.liquidaciones));
+  const diaHoy = Number(hoy.slice(8));
+  if (diaHoy <= 28) {
+    await fetch(`${M}/rest/v1/configuracion?id=eq.1`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ dia_liquidacion: diaHoy }) });
+    const dl = await cron("/api/cron/diario");
+    const L = dl.json.liquidaciones;
+    ok("día de liquidación: el diario intenta el mes anterior de cada propietario", dl.status === 200 && L && L.periodo === mAnt(m0) && L.fallidas === 0 && L.generadas + L.sinMovimientos + L.omitidas >= 1, JSON.stringify(dl.json));
+    const st2 = await fetch(M + "/__estado").then((r) => r.json());
+    ok("no marca nada como pagado ni toca otros periodos", st2.db.liquidaciones.every((x) => x.estado === "borrador"));
+    await fetch(`${M}/rest/v1/configuracion?id=eq.1`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ dia_liquidacion: 20 }) });
+  }
+
   // ---------- recordatorios ----------
   // Casos del día: aviso previo (en 3 d), vence hoy, atraso 1, atraso 2 (no), atraso 7, pagado, parcial atraso 3.
   const nuevoCargo = (contrato, periodo, vence, monto = 8000) => post("cargos", { contrato_id: contrato.id, periodo, monto, vence });

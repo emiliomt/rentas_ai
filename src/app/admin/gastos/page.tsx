@@ -9,7 +9,7 @@ export const metadata = { title: "Gastos" };
 
 type Fila = {
   id: string; concepto: string; categoria: string; monto: number; fecha: string; proveedor: string | null;
-  comprobante_path: string | null; cobrar_a_propietario: boolean; liquidacion_id: string | null;
+  comprobante_path: string | null; cobrar_a_propietario: boolean; liquidacion_id: string | null; aprobacion: string;
   unidades: { identificador: string; propiedades: { nombre: string } | { nombre: string }[] | null } | null;
 };
 
@@ -21,7 +21,7 @@ export default async function GastosPage({ searchParams }: { searchParams: Promi
   const supabase = await createClient();
   let consulta = supabase
     .from("gastos")
-    .select("id, concepto, categoria, monto, fecha, proveedor, comprobante_path, cobrar_a_propietario, liquidacion_id, unidades(identificador, propiedades(nombre))")
+    .select("id, concepto, categoria, monto, fecha, proveedor, comprobante_path, cobrar_a_propietario, liquidacion_id, aprobacion, unidades(identificador, propiedades(nombre))")
     .gte("fecha", mes).lte("fecha", finDeMes(mes)).order("fecha", { ascending: false });
   if (categoria) consulta = consulta.eq("categoria", categoria);
   const { data, error } = await consulta;
@@ -60,7 +60,9 @@ export default async function GastosPage({ searchParams }: { searchParams: Promi
                 <div className="space-y-1">
                   <div className="font-medium">{formatMXN(g.monto)}</div>
                   <div className="flex flex-wrap justify-end gap-1">
-                    {g.liquidacion_id ? <Insignia>Liquidado</Insignia> : g.cobrar_a_propietario ? <Insignia tono="azul">Cobrable</Insignia> : <Insignia>Absorbe Anzu</Insignia>}
+                    {g.aprobacion === "pendiente_aprobacion_propietario" ? <Insignia tono="ambar">Pendiente de aprobación</Insignia> : null}
+                    {g.aprobacion === "rechazado" ? <Insignia>Rechazado</Insignia> : null}
+                    {g.liquidacion_id ? <Insignia>Liquidado</Insignia> : g.aprobacion === "rechazado" ? null : g.cobrar_a_propietario ? <Insignia tono="azul">Cobrable</Insignia> : <Insignia>Absorbe Anzu</Insignia>}
                     {!g.comprobante_path ? <Insignia tono="ambar">Sin comprobante</Insignia> : null}
                   </div>
                 </div>} />

@@ -66,3 +66,20 @@ export function liquidacionDesactualizada(
 
 /** Sin pagos, gastos ni saldo: no vale la pena generar la liquidación. */
 export const sinMovimientos = (r: ResultadoLiquidacion): boolean => r.rentasCobradas === 0 && r.gastos === 0 && r.saldoAnterior === 0;
+
+export type GenerarResultado =
+  | { ok: true; id: string; gastosPendientes: number }
+  | { ok: false; codigo: "no-existe" | "pagada" | "sin-movimientos" | "periodo" | "db" }
+  /** Hay un borrador anterior abierto: hay que cerrarlo primero (evita contar dos veces los mismos movimientos). */
+  | { ok: false; codigo: "orden"; periodoPendiente: string };
+
+/** Traduce los mensajes de generate_settlement() (P0001) a códigos de la app. */
+export function codigoDeGenerar(mensaje: string): GenerarResultado {
+  if (mensaje.includes("ya está pagada")) return { ok: false, codigo: "pagada" };
+  const orden = /Cierra primero la liquidación pendiente de (\d{4}-\d{2})/.exec(mensaje);
+  if (orden) return { ok: false, codigo: "orden", periodoPendiente: orden[1]! };
+  if (mensaje.includes("No hay movimientos")) return { ok: false, codigo: "sin-movimientos" };
+  if (mensaje.includes("periodo") || mensaje.includes("futuros")) return { ok: false, codigo: "periodo" };
+  if (mensaje.includes("no existe")) return { ok: false, codigo: "no-existe" };
+  return { ok: false, codigo: "db" };
+}

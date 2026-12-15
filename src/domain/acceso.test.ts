@@ -12,6 +12,9 @@ describe("decidirRedireccion", () => {
     expect(decidirRedireccion("/api/cron/generar-cargos", null)).toBeNull();
     expect(decidirRedireccion("/api/webhooks/pagos", null)).toBeNull(); // se protege con la firma del proveedor
     expect(decidirRedireccion("/api/webhooks-falso", null)).not.toBeNull();
+    expect(decidirRedireccion("/aprobar/abc", null)).toBeNull(); // enlace de aprobación de un solo uso
+    expect(decidirRedireccion("/api/estado-cuenta/abc", null)).toBeNull(); // enlace firmado al PDF
+    expect(decidirRedireccion("/aprobarx", null)).not.toBeNull();
     expect(decidirRedireccion("/api/health", null)).toBeNull();
   });
   it("/cuenta exige sesión pero es accesible para ambos roles", () => {

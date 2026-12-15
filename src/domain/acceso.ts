@@ -3,7 +3,7 @@ export type Rol = "admin" | "propietario";
 
 export const RUTA_INICIO: Record<Rol, string> = { admin: "/admin", propietario: "/portal" };
 
-const PUBLICAS = ["/login", "/api/cron", "/api/health", "/api/webhooks"]; // /api/cron/* con CRON_SECRET; /api/webhooks/* con firma del proveedor; /api/health no expone datos
+const PUBLICAS = ["/login", "/api/cron", "/api/health", "/api/webhooks", "/aprobar", "/api/estado-cuenta"]; // /aprobar/* y /api/estado-cuenta/* se abren con un enlace firmado (sin sesión); /api/cron/* con CRON_SECRET; /api/webhooks/* con firma del proveedor; /api/health no expone datos
 
 const esRuta = (pathname: string, base: string) => pathname === base || pathname.startsWith(base + "/");
 

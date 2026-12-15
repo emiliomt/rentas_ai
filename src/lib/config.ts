@@ -35,6 +35,9 @@ export function estadoConfig(env: Record<string, string | undefined> = process.e
   const hook = env.PAYMENT_WEBHOOK_SECRET?.trim();
   if (!hook) advertencias.push("PAYMENT_WEBHOOK_SECRET (necesaria para recibir depósitos en /api/webhooks/pagos; sin ella el webhook está deshabilitado)");
   else if (hook.length < 16) advertencias.push("PAYMENT_WEBHOOK_SECRET (mínimo 16 caracteres; el webhook de pagos queda deshabilitado)");
+  const enlaces = env.LINK_SIGNING_SECRET?.trim();
+  if (!enlaces) advertencias.push("LINK_SIGNING_SECRET (necesaria para el enlace firmado al estado de cuenta en el mensaje de depósito; sin ella no se genera)");
+  else if (enlaces.length < 16) advertencias.push("LINK_SIGNING_SECRET (mínimo 16 caracteres; el enlace firmado queda deshabilitado)");
 
   return { ok: faltantes.length === 0 && !invalidas.some((i) => i.startsWith("NEXT_PUBLIC_")), faltantes, invalidas, advertencias };
 }

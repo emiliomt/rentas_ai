@@ -75,7 +75,7 @@ const pdfTexto = (archivo) => execFileSync("pdftotext", ["-layout", archivo, "-"
   await gasto(u1, "Gasto tardío", 300, suma(m1, 20), true);
   await page.reload();
   ok("A: aviso de movimientos nuevos tras el cálculo", await vis(page.getByText(/movimientos nuevos o cambios/)));
-  await sinNativa(page); await enviar(page, "Marcar como pagada");
+  await sinNativa(page); await page.fill("#campo-referencia_pago", "SPEI-0001"); await enviar(page, "Marcar como pagada");
   ok("A: no se puede cerrar un borrador desactualizado", await vis(page.getByText(/desactualizada/)));
   await page.getByRole("button", { name: "Recalcular" }).click(); await page.waitForURL(/ok=recalculada/);
   ok("A: recalcular actualiza el neto a $11,149.50 y quita el aviso", (await neto()) === "$11,149.50" && !(await page.getByText(/movimientos nuevos o cambios/).count()));
@@ -83,13 +83,25 @@ const pdfTexto = (archivo) => execFileSync("pdftotext", ["-layout", archivo, "-"
   // ---------- A: cerrar ----------
   await sinNativa(page); await page.fill("#campo-fecha_pago", suma(hoy, 1)); await enviar(page, "Marcar como pagada");
   ok("A: la fecha de pago no puede ser futura", await vis(page.getByText("La fecha no puede ser futura")));
-  await page.fill("#campo-fecha_pago", hoy); await enviar(page, "Marcar como pagada");
+  await page.fill("#campo-fecha_pago", hoy); await page.fill("#campo-referencia_pago", ""); await enviar(page, "Marcar como pagada");
+  ok("A: la referencia de la transferencia es obligatoria", await vis(page.getByText(/referencia de la transferencia|Campo requerido/)));
+  await page.fill("#campo-fecha_pago", hoy); await page.fill("#campo-referencia_pago", "SPEI-0001"); await page.fill("#campo-monto_transferido", "100"); await enviar(page, "Marcar como pagada");
+  ok("A: el monto transferido debe coincidir con el neto", await vis(page.getByText(/no coincide con el neto/)));
+  await page.fill("#campo-fecha_pago", hoy); await page.fill("#campo-referencia_pago", "SPEI-0001"); await page.fill("#campo-monto_transferido", "11149.5"); await enviar(page, "Marcar como pagada");
   await page.waitForURL(/ok=pagada/);
+  ok("A: muestra monto transferido y referencia", /\$11,149\.50/.test(await page.getByTestId("datos-pago").innerText()) && /SPEI-0001/.test(await page.getByTestId("datos-pago").innerText()));
   ok("A: queda Pagada, con aviso y sin formularios de edición", (await vis(page.getByText("Liquidación marcada como pagada."))) && (await page.locator("#campo-fecha_pago").count()) === 0 && (await page.getByRole("button", { name: "Recalcular" }).count()) === 0);
   let st = await estado();
   ok("A: pagos y gastos incluidos quedaron estampados", st.db.pagos.filter((p) => p.liquidacion_id).length === 2 && st.db.gastos.filter((g) => g.liquidacion_id).length === 2);
   ok("A: el gasto que absorbe Anzu no se estampó", st.db.gastos.find((g) => g.concepto === "Visita de inspección").liquidacion_id == null);
-  ok("A: registrado como pagada con fecha", st.db.liquidaciones.find((l) => l.id === idA).estado === "pagada" && st.db.liquidaciones.find((l) => l.id === idA).fecha_pago === hoy);
+  ok("A: registrado como pagada con fecha", st.db.liquidaciones.find((l) => l.id === idA).estado === "pagada" && st.db.liquidaciones.find((l) => l.id === idA).fecha_pago === hoy
+    && st.db.liquidaciones.find((l) => l.id === idA).monto_transferido === 11149.5 && st.db.liquidaciones.find((l) => l.id === idA).referencia_pago === "SPEI-0001");
+  ok("A: mensaje al propietario con el enlace firmado al PDF", /^Te depositamos \$11,149\.50 de .+\. Tu estado de cuenta: http:\/\/.+\/api\/estado-cuenta\/.+/.test(await page.getByTestId("mensaje-deposito").inputValue()));
+  const enlaceDep = (/http:\/\/\S+\/api\/estado-cuenta\/\S+/.exec(await page.getByTestId("mensaje-deposito").inputValue()) || [])[0];
+  const rPdf = await fetch(enlaceDep, { redirect: "manual" });
+  ok("enlace firmado: abre el PDF sin sesión", rPdf.status === 200 && /pdf/.test(rPdf.headers.get("content-type")) && (await rPdf.arrayBuffer()).byteLength > 1000, String(rPdf.status));
+  const rMal = await fetch(enlaceDep.slice(0, -3) + "AAA", { redirect: "manual" });
+  ok("enlace firmado alterado: 404", rMal.status === 404, String(rMal.status));
 
   // congelamiento visto desde la UI
   const gastoLiquidado = st.db.gastos.find((g) => g.concepto === "Reparación de boiler");
