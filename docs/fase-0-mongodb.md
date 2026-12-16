@@ -1,5 +1,7 @@
 # Fase 0 — Diseño de la migración Supabase → MongoDB Atlas
 
+> **Estado: PAUSADA (decisión del dueño del proyecto).** Se decidió mantener Supabase como única base de datos. El código de MongoDB queda en `src/lib/db/` sin activar y no afecta a la app; no existe `DB_PROVIDER` ni variables de Mongo en producción. Este documento se conserva como referencia por si se retoma.
+
 Estado: **propuesta para aprobar**. No se ha cambiado código. Supabase sigue siendo la fuente de verdad.
 
 ## 1. Qué hace hoy Supabase en Anzu Rentas

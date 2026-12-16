@@ -1,5 +1,7 @@
 # Plan de corte: de Supabase a MongoDB Atlas
 
+> **Estado: PAUSADA (decisión del dueño del proyecto).** Se decidió mantener Supabase como única base de datos. El código de MongoDB queda en `src/lib/db/` sin activar y no afecta a la app; no existe `DB_PROVIDER` ni variables de Mongo en producción. Este documento se conserva como referencia por si se retoma.
+
 > Estado: **propuesta para aprobar**. No se ha cambiado ninguna pantalla. Complementa `docs/fase-0-mongodb.md` (diseño y capa de datos ya entregada).
 
 ## 1. Resumen y recomendación
