@@ -83,6 +83,9 @@ export async function encolarDeposito(id: string): Promise<void> {
   const { data: p } = await supabase.from("propietarios").select("nombre, telefono").eq("id", l.propietario_id).maybeSingle();
   const tel = telefonoWhatsApp(p?.telefono);
   if (!p || !tel) redirect(`/admin/liquidaciones/${id}?err=sin-telefono`);
+  // Un solo mensaje de depósito por liquidación: si ya existe (borrador, aprobado o enviado), no se crea otro.
+  const { data: previo } = await supabase.from("outbound_messages").select("estado").eq("dedupe_key", `deposito:${l.id}`).maybeSingle();
+  if (previo) redirect(`/admin/recordatorios?ok=deposito-existente&e=${encodeURIComponent(previo.estado)}`);
   const monto = Number(l.monto_transferido ?? l.neto);
   const enlace = `${await origenPublico()}/api/estado-cuenta/${crearEnlaceEstadoCuenta(secreto, l.id)}`;
   const { error } = await supabase.rpc("queue_message", {
@@ -90,5 +93,5 @@ export async function encolarDeposito(id: string): Promise<void> {
     p_variables: { liquidacion_id: l.id, monto, periodo: l.periodo }, p_dedupe_key: `deposito:${l.id}`, p_destinatario_nombre: p.nombre,
   });
   if (error) console.error("[liquidaciones] queue_message falló", error.code, error.message);
-  redirect(error ? `/admin/liquidaciones/${id}?err=mensaje` : "/admin/recordatorios?ok=borradores&n=1");
+  redirect(error ? `/admin/liquidaciones/${id}?err=mensaje` : "/admin/recordatorios?ok=deposito-borrador");
 }

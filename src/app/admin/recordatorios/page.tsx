@@ -21,7 +21,7 @@ const HORA = new Intl.DateTimeFormat("es-MX", { hour: "2-digit", minute: "2-digi
 const ORDEN_SECCIONES: TipoRecordatorio[] = ["atrasado", "vence_hoy", "aviso_previo"];
 const TONO: Record<TipoRecordatorio, "rojo" | "ambar" | "azul"> = { atrasado: "rojo", vence_hoy: "ambar", aviso_previo: "azul" };
 const AVISOS: Record<string, string> = {
-  borradores: "Borradores creados en la bandeja.", descartado: "Mensaje descartado.", manual: "Marcado como enviado por ti.",
+  borradores: "Borradores creados en la bandeja.", "deposito-borrador": "Borrador del depósito creado: revísalo y apruébalo abajo.", descartado: "Mensaje descartado.", manual: "Marcado como enviado por ti.",
   enviados: "Mensajes aprobados y enviados.", simulados: "Mensajes aprobados. Modo prueba: se registraron pero NO salió ningún WhatsApp.",
 };
 const ERRORES: Record<string, string> = {
@@ -30,10 +30,11 @@ const ERRORES: Record<string, string> = {
   proveedor: "El proveedor de mensajería está mal configurado (MESSAGING_PROVIDER). Los mensajes quedaron aprobados.",
 };
 
+const ESTADO_MENSAJE: Record<string, string> = { borrador: "está como borrador, por aprobar", aprobado: "está aprobado, sin enviar", enviado: "ya está enviado", fallido: "falló al enviarse: reintenta desde aquí", descartado: "fue descartado" };
 const waLink = (tel: string, texto: string) => `https://wa.me/${tel}?text=${encodeURIComponent(texto)}`;
 const Origen = ({ m }: { m: Mensaje }) => (m.creado_por === "agent" ? <Insignia tono="azul">Agente · {m.creado_por_id.replace(/^(agent|system):/, "")}</Insignia> : <Insignia>Creado por una persona</Insignia>);
 
-export default async function RecordatoriosPage({ searchParams }: { searchParams: Promise<{ ok?: string; n?: string; f?: string; sintel?: string }> }) {
+export default async function RecordatoriosPage({ searchParams }: { searchParams: Promise<{ ok?: string; n?: string; f?: string; sintel?: string; e?: string }> }) {
   await requireAdmin();
   const sp = await searchParams;
   const supabase = await createClient();
@@ -59,7 +60,7 @@ export default async function RecordatoriosPage({ searchParams }: { searchParams
   return (
     <div className="max-w-3xl">
       <Encabezado titulo="Bandeja de mensajes" />
-      <Flash clave={sp.ok} mensajes={{ ...AVISOS }} />
+      <Flash clave={sp.ok} mensajes={{ ...AVISOS, "deposito-existente": `Ya existe el mensaje de depósito de esa liquidación (${ESTADO_MENSAJE[sp.e ?? ""] ?? "en la bandeja"}). No se creó otro.` }} />
       {sp.ok && AVISOS[sp.ok] && (sp.n || sp.f) ? <p className="-mt-2 mb-4 text-sm text-stone-600">Enviados: {sp.n ?? 0} · Fallidos: {sp.f ?? 0}{sp.sintel ? ` · Sin teléfono válido: ${sp.sintel}` : ""}</p> : null}
       {sp.ok && ERRORES[sp.ok] ? <p role="alert" className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{ERRORES[sp.ok]}</p> : null}
       {simulado ? (
