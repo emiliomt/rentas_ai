@@ -94,6 +94,7 @@ Las llaves nuevas (`sb_…`) y las clásicas (JWT) funcionan por igual.
 20260101000016_cola_de_mensajes.sql     outbound_messages (borrador→aprobado→enviado), queue_message(), list_overdue_charges(), aprobación solo de personas
 20260101000017_colocacion_de_inquilinos.sql  unidad 'en_colocacion', applicants, checklist de evaluación con reglas configurables, decisión humana, conversión a inquilino + contrato
 20260101000018_modelo_comercial_y_garantia.sql  modelo de comisión por propietario (porcentaje / con tope / fija) que usa generate_settlement; datos de garantía y póliza por contrato
+20260101000019_clabe_valida_en_check.sql      corrige «No tienes permiso» al crear/editar contratos (EXECUTE sobre clabe_valida, usada en un CHECK)
 ```
 
 **Regla de oro:** pagos, cargos, gastos, incidencias, liquidaciones y recordatorios **solo se modifican con funciones** (`register_payment`, `generate_charges`, `register_expense`, `create_incident`, …). Nadie (ni `authenticated` ni `service_role`) puede hacer `insert/update/delete` directo. La app y n8n las llaman igual (RPC), y cada llamada deja una fila en `action_log` (quién, qué, minutos, payload). Si necesitas corregir datos a mano en el SQL Editor, usa esas funciones.

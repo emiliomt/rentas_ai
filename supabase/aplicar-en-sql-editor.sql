@@ -3113,3 +3113,23 @@ alter table public.contratos
   add constraint contratos_garantia_datos check (tiene_garantia or (proveedor_garantia is null and poliza_numero is null and poliza_vigencia is null));
 
 commit;
+
+-- ---------------------------------------------------------------------------
+-- 20260101000019_clabe_valida_en_check.sql
+-- ---------------------------------------------------------------------------
+begin;
+
+-- =============================================================================
+-- Anzu Rentas · Migración 19 · Corrige «No tienes permiso» al crear/editar contratos
+--
+-- La migración 14 revocó EXECUTE sobre public.clabe_valida() a todos los roles, pero esa misma migración la usa en el
+-- CHECK `contratos_clabe_valida`. Postgres comprueba el permiso de ejecución de las funciones de un CHECK con el rol
+-- que escribe (aunque la CLABE sea null y la función no llegue a llamarse), así que cualquier insert/update directo en
+-- `contratos` desde una sesión de administrador fallaba con 42501.
+--
+-- La función es pura (solo valida el dígito verificador de un texto, no lee ni escribe tablas), por lo que conceder
+-- EXECUTE es seguro. La CLABE sigue asignándose solo con assign_clabe() (lo exige el trigger trg_contratos_clabe).
+-- =============================================================================
+grant execute on function public.clabe_valida(text) to authenticated, service_role;
+
+commit;
