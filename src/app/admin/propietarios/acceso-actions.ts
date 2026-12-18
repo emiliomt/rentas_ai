@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { MARCA_CAMBIO_PASSWORD } from "@/domain/acceso";
 import { requireAdmin } from "@/lib/auth";
 import type { EstadoForm } from "@/lib/crud";
 import { generarPasswordTemporal } from "@/lib/password";
@@ -27,7 +28,10 @@ export async function crearAcceso(propietarioId: string, _previo: EstadoForm): P
 
   const admin = createAdminClient();
   const password = generarPasswordTemporal();
-  const { data: creado, error } = await admin.auth.admin.createUser({ email: prop.email, password, email_confirm: true });
+  const { data: creado, error } = await admin.auth.admin.createUser({
+    email: prop.email, password, email_confirm: true,
+    app_metadata: { [MARCA_CAMBIO_PASSWORD]: true }, // contraseña temporal: la cambia en su primer ingreso
+  });
   if (error || !creado.user) {
     if (error?.message?.toLowerCase().includes("already")) {
       return { ok: false, mensaje: "Ya existe un usuario con ese correo. Revisa que no sea de otra persona." };
@@ -53,7 +57,9 @@ export async function restablecerAcceso(propietarioId: string, _previo: EstadoFo
   if (!perfil) return { ok: false, mensaje: "Este propietario aún no tiene acceso." };
 
   const password = generarPasswordTemporal();
-  const { error } = await createAdminClient().auth.admin.updateUserById(perfil.id, { password });
+  const { error } = await createAdminClient().auth.admin.updateUserById(perfil.id, {
+    password, app_metadata: { [MARCA_CAMBIO_PASSWORD]: true },
+  });
   if (error) return ERROR_GENERICO(error);
   return { ok: true, mensaje: "Contraseña restablecida.", secreto: password };
 }

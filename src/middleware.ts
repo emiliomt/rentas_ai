@@ -1,6 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { decidirRedireccion, type Rol } from "@/domain/acceso";
+import { decidirRedireccion, MARCA_CAMBIO_PASSWORD, type Rol } from "@/domain/acceso";
 import { estadoConfig, paginaConfigRota, registrarConfigRota } from "@/lib/config";
 
 /**
@@ -65,7 +65,8 @@ export async function middleware(request: NextRequest) {
     }
   }
 
-  const destino = decidirRedireccion(pathname, rol);
+  const debeCambiarPassword = user?.app_metadata?.[MARCA_CAMBIO_PASSWORD] === true;
+  const destino = decidirRedireccion(pathname, rol, { debeCambiarPassword });
   if (destino) {
     const redirect = NextResponse.redirect(new URL(destino, request.url));
     response.cookies.getAll().forEach((c) => redirect.cookies.set(c)); // conserva cookies refrescadas

@@ -2,7 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { RUTA_INICIO, type Rol } from "@/domain/acceso";
+import { MARCA_CAMBIO_PASSWORD, RUTA_CUENTA_FORZADA, RUTA_INICIO, type Rol } from "@/domain/acceso";
 
 export type Sesion = {
   userId: string;
@@ -10,6 +10,8 @@ export type Sesion = {
   rol: Rol;
   propietarioId: string | null;
   nombre: string;
+  /** Entró con una contraseña temporal: debe cambiarla antes de usar la app. */
+  debeCambiarPassword: boolean;
 };
 
 /** Sesión + perfil del usuario actual (memoizada por petición). null si no hay sesión o perfil. */
@@ -30,12 +32,14 @@ export const getSesion = cache(async (): Promise<Sesion | null> => {
     rol: perfil.rol as Rol,
     propietarioId: perfil.propietario_id,
     nombre: perfil.nombre,
+    debeCambiarPassword: user.app_metadata?.[MARCA_CAMBIO_PASSWORD] === true,
   };
 });
 
 export async function requireAdmin(): Promise<Sesion> {
   const s = await getSesion();
   if (!s) redirect("/login");
+  if (s.debeCambiarPassword) redirect(RUTA_CUENTA_FORZADA);
   if (s.rol !== "admin") redirect(RUTA_INICIO[s.rol]);
   return s;
 }
@@ -43,6 +47,7 @@ export async function requireAdmin(): Promise<Sesion> {
 export async function requirePropietario(): Promise<Sesion & { propietarioId: string }> {
   const s = await getSesion();
   if (!s) redirect("/login");
+  if (s.debeCambiarPassword) redirect(RUTA_CUENTA_FORZADA);
   if (s.rol !== "propietario" || !s.propietarioId) redirect(RUTA_INICIO.admin);
   return { ...s, propietarioId: s.propietarioId };
 }

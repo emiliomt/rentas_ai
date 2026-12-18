@@ -274,7 +274,7 @@ neto = rentas cobradas − comisión − gastos atribuibles + saldo anterior
 - **El propietario ve el nombre del inquilino, nunca su teléfono, correo, aval ni contrato.** En Storage solo puede leer comprobantes de **gastos** y fotos de incidencias de sus unidades; **no** los comprobantes de pago (traen datos bancarios) ni el PDF del contrato.
 - Archivos: tamaño, firma real, nombres saneados, rutas con UUID, enlaces de 5 minutos.
 - Crons con secreto en tiempo constante; `/api/health` solo devuelve booleanos; los mensajes de error no revelan si un correo existe.
-- Contraseñas temporales: se muestran una sola vez; cada usuario las cambia en *Mi cuenta*.
+- Contraseñas temporales: se muestran una sola vez y **el cambio es obligatorio en el primer ingreso**: el usuario queda marcado (`app_metadata.debe_cambiar_password`, que solo escribe el servidor) y el middleware y los guardas (`requireAdmin`/`requirePropietario`) lo mandan a *Mi cuenta* hasta que la cambie; al restablecer una contraseña se vuelve a exigir.
 
 ## Pruebas
 ```bash
