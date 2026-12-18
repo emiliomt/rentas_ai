@@ -10,8 +10,10 @@ export const metadata = { title: "Gastos" };
 
 type Fila = {
   gasto_id: string; fecha: string; concepto: string; categoria: string; monto: number; proveedor: string | null; comprobante_path: string | null;
-  cobrar_a_propietario: boolean; liquidacion_id: string | null; propiedad: string; unidad: string;
+  cobrar_a_propietario: boolean; liquidacion_id: string | null; propiedad: string; unidad: string; aprobacion: string;
 };
+
+const PENDIENTE = "pendiente_aprobacion_propietario";
 
 export default async function GastosPortalPage({ searchParams }: { searchParams: Promise<{ mes?: string }> }) {
   const sp = await searchParams;
@@ -19,12 +21,13 @@ export default async function GastosPortalPage({ searchParams }: { searchParams:
   const mes = mesDeParametro(sp.mes) ?? primerDiaMes(hoyMx());
   const supabase = await createClient();
   const { data, error } = await supabase.from("v_gastos_liquidables")
-    .select("gasto_id, fecha, concepto, categoria, monto, proveedor, comprobante_path, cobrar_a_propietario, liquidacion_id, propiedad, unidad")
+    .select("gasto_id, fecha, concepto, categoria, monto, proveedor, comprobante_path, cobrar_a_propietario, liquidacion_id, propiedad, unidad, aprobacion")
     .eq("propietario_id", sesion.propietarioId).gte("fecha", mes).lte("fecha", finDeMes(mes)).order("fecha", { ascending: false });
   const filas = (data ?? []) as unknown as Fila[];
   const urls = await Promise.all(filas.map((g) => urlFirmada(supabase, "comprobantes", g.comprobante_path)));
   const total = filas.reduce((s, g) => s + aCentavos(g.monto), 0);
-  const descontado = filas.filter((g) => g.cobrar_a_propietario).reduce((s, g) => s + aCentavos(g.monto), 0);
+  // Un gasto pendiente de tu aprobación todavía no se descuenta: no cuenta en «A tu cargo» hasta que lo apruebes.
+  const descontado = filas.filter((g) => g.cobrar_a_propietario && g.aprobacion !== PENDIENTE).reduce((s, g) => s + aCentavos(g.monto), 0);
 
   return (
     <div className="max-w-3xl">
@@ -47,6 +50,7 @@ export default async function GastosPortalPage({ searchParams }: { searchParams:
                 <span className="shrink-0 space-y-1 text-right text-sm">
                   <span className="block font-medium">{formatMXN(g.monto)}</span>
                   {!g.cobrar_a_propietario ? <Insignia>Lo absorbe Anzu</Insignia>
+                    : g.aprobacion === PENDIENTE ? <Insignia tono="ambar">Pendiente de tu aprobación</Insignia>
                     : g.liquidacion_id ? <Insignia tono="verde">Descontado en liquidación</Insignia> : <Insignia tono="azul">Se descontará</Insignia>}
                 </span>
               </div>
