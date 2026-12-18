@@ -5,6 +5,7 @@ import { finDeMes, formatFecha, formatPeriodo, hoyMx, mesDeParametro, primerDiaM
 import { CATEGORIAS } from "@/lib/etiquetas";
 import { aCentavos, formatMXN } from "@/lib/money";
 import { createClient } from "@/lib/supabase/server";
+import { decidirGastoPortal } from "./actions";
 
 export const metadata = { title: "Gastos" };
 
@@ -15,7 +16,7 @@ type Fila = {
 
 const PENDIENTE = "pendiente_aprobacion_propietario";
 
-export default async function GastosPortalPage({ searchParams }: { searchParams: Promise<{ mes?: string }> }) {
+export default async function GastosPortalPage({ searchParams }: { searchParams: Promise<{ mes?: string; ok?: string; err?: string }> }) {
   const sp = await searchParams;
   const sesion = await requirePropietario();
   const mes = mesDeParametro(sp.mes) ?? primerDiaMes(hoyMx());
@@ -37,6 +38,8 @@ export default async function GastosPortalPage({ searchParams }: { searchParams:
         <div className="rounded-xl border border-stone-200 bg-white px-2 py-3"><div className="text-xs text-stone-500">Gastos del mes</div><div className="font-semibold">{formatMXN(total / 100)}</div></div>
         <div className="rounded-xl border border-stone-200 bg-white px-2 py-3"><div className="text-xs text-stone-500">A tu cargo</div><div className="font-semibold">{formatMXN(descontado / 100)}</div></div>
       </div>
+      {sp.ok ? <p role="status" className="mb-3 rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">{sp.ok === "aprobado" ? "Aprobaste el gasto: se descontará en tu liquidación." : "Rechazaste el gasto: no se te cobrará."}</p> : null}
+      {sp.err ? <p role="alert" className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{sp.err === "1" ? "No se pudo registrar tu decisión. Intenta de nuevo." : sp.err}</p> : null}
       {error ? <p role="alert" className="mb-3 text-sm text-red-700">No pudimos cargar los gastos.</p> : null}
       {filas.length === 0 ? <p className="rounded-xl border border-dashed border-stone-300 bg-white p-6 text-center text-stone-600">Sin gastos en {formatPeriodo(mes)}.</p> : (
         <ul className="divide-y divide-stone-200 overflow-hidden rounded-xl border border-stone-200 bg-white">
@@ -58,6 +61,19 @@ export default async function GastosPortalPage({ searchParams }: { searchParams:
                 {urls[i] ? <a href={urls[i]!} target="_blank" rel="noopener noreferrer" className="text-anzu-700 underline">Ver comprobante</a>
                   : <span className="text-stone-500">Sin comprobante</span>}
               </p>
+              {g.cobrar_a_propietario && g.aprobacion === PENDIENTE ? (
+                <form action={decidirGastoPortal.bind(null, g.gasto_id)} className="mt-3 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                  <input type="hidden" name="mes" value={mes} />
+                  <p className="text-sm text-amber-900">Este gasto supera el monto que requiere tu autorización. Si lo apruebas se descontará de tu liquidación; si lo rechazas lo absorbe Anzu.</p>
+                  <label className="block text-sm"><span className="sr-only">Comentario (opcional)</span>
+                    <input name="nota" maxLength={500} placeholder="Comentario (opcional)" className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm" />
+                  </label>
+                  <div className="flex gap-2">
+                    <button type="submit" name="decision" value="aprobar" className="rounded-lg bg-anzu-600 px-4 py-2 text-sm font-medium text-white">Aprobar</button>
+                    <button type="submit" name="decision" value="rechazar" className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium">Rechazar</button>
+                  </div>
+                </form>
+              ) : null}
             </li>
           ))}
         </ul>
