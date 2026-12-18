@@ -66,7 +66,10 @@ export function mensajeDeDb(error: ErrorDb, contexto: "guardar" | "eliminar"): s
     if (/liquidaci[oó]n|excede el saldo|referencia de la transferencia|monto transferido|referencia es demasiado larga/i.test(msg)) return msg;
     return "Algún dato no cumple las reglas del sistema. Revisa los campos.";
   }
-  if (error.code === "42501") return "No tienes permiso para esta operación.";
+  if (error.code === "42501") {
+    console.error("[db] 42501", msg); // motivo real (p. ej. «permission denied for function …») para los Deploy Logs; al usuario no se le muestra
+    return "No tienes permiso para esta operación.";
+  }
   console.error("[db]", error.code, msg);
   return "Ocurrió un error inesperado. Intenta de nuevo.";
 }
